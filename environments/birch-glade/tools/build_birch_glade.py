@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from seasonal_materials import apply_blender
 from seasonal_growth import add_litter, apply_growth
 from weather import (DEFAULT_SNOW_HOURS, FULL_SNOW_HOURS, PRESETS,
-                     animate_accumulation, apply_atmosphere, apply_ground)
+                     animate_accumulation, animate_rain_water, apply_atmosphere,
+                     apply_ground, apply_rain_water)
 
 
 BANK_GRASSES = {
@@ -579,6 +580,7 @@ def build(shore_seed, output, render=False, day_of_year=None, weather="clear",
         scene["day_of_year"] = day_of_year
     snow = apply_ground(terrain, weather, lambda x, y: water_depth(x, y, water_surfaces),
                         list(groups["Canopy"].objects), snow_hours)
+    rain_water = apply_rain_water(waterways, shore_seed) if weather == "rain" else None
     bpy.ops.export_scene.gltf(
         filepath=str(output / "birch-glade.glb"), export_format="GLB",
         export_tangents=True, export_extras=True, export_vertex_color="ACTIVE",
@@ -613,6 +615,8 @@ def build(shore_seed, output, render=False, day_of_year=None, weather="clear",
     sun.data.energy = 2.75
     sun.data.color = (1.0, 0.94, 0.85)
     scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.47
+    if rain_water is not None:
+        animate_rain_water(rain_water)
     apply_atmosphere(scene, sun, weather, shore_seed)
     animate_accumulation(scene, snow, snow_hours)
     scene["weather"] = weather

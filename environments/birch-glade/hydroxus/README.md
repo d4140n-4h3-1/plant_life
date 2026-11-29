@@ -266,7 +266,9 @@ blender --background --python-exit-code 1 \
   --weather snow --day-of-year 335 --snow-hours 24 --render
 ```
 
-Rain darkens the loam's vertex colors. Snow collects on the forest floor and
+Rain darkens the loam's vertex colors and adds expanding impact rings over the
+river, stream, spring, and pond in Blender. The rain GLB uses a tiled ripple
+normal map as a static snapshot. Snow collects on the forest floor and
 upward-facing branches. Early snowfall fills gentle areas first. After 24
 hours, the dry floor is covered. On inland ground, the settled snow reaches
 43–47 cm, deep enough to cover the woodland grass cards at their authored size.

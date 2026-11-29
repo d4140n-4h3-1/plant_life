@@ -13,6 +13,8 @@ from build_pine import write_png
 PRESETS = ("clear", "rain", "snow")
 FULL_SNOW_HOURS = 24.0
 DEFAULT_SNOW_HOURS = 12.0
+RAIN_CELL_SIZE = .32
+SHORE_DIRECTIONS = tuple((cos(i*tau/8), sin(i*tau/8)) for i in range(8))
 
 
 def crystal_maps():
@@ -122,6 +124,16 @@ def cover_mesh(name, positions, faces, readiness, material, tile_size):
     return mesh
 
 
+def shore_distance(x, y, water_depth, submerged, reach):
+    """Estimate distance to the opposite side of the waterline with radial probes."""
+    for fraction in (.25, .5, .75, 1.0):
+        radius = reach * fraction
+        for dx, dy in SHORE_DIRECTIONS:
+            if (water_depth(x + radius*dx, y + radius*dy) > .002) != submerged:
+                return radius - reach*.125
+    return reach
+
+
 def apply_ground(terrain, mode, water_depth, canopy=(), hours=DEFAULT_SNOW_HOURS):
     """Author the selected snapshot and return the data needed to animate its snowfall."""
     if mode == "clear":
@@ -144,17 +156,28 @@ def apply_ground(terrain, mode, water_depth, canopy=(), hours=DEFAULT_SNOW_HOURS
         patch += .14*sin(2.9*y - 1.9*x) + .08*cos(5.2*x + 4.4*y)
         slope = max(0.0, min(1.0, (vertex.normal.z-.48)/.5))
         texture = max(0.0, min(1.0, patch * (.43 + .57*slope)))
-        if water > 0:
-            # Only a narrow shelf beside the shallowest margins can collect snow.
-            readiness.append(.16*(1-water/.11) if water < .085 else 0.0)
-            base.append(z + water + .008)
-            depth.append(.015)
+        # Use broad, continuous variation so drifts and splash gaps follow the bank.
+        shelter = .5 + .30*sin(2.1*x + .9*y) + .20*cos(.8*x - 2.8*y)
+        if water > .002:
+            shelf_depth = .025 + .038*shelter
+            shelf_reach = .12 + .24*shelter
+            shore = shore_distance(x, y, water_depth, True, shelf_reach) if water < shelf_depth else shelf_reach
+            shelf = (1-shore/shelf_reach) * max(0.0, 1-water/shelf_depth)
+            readiness.append(.24*shelf)
+            base.append(z + water + .003)
+            depth.append(.025*shelf)
         else:
-            close_to_stream = any(water_depth(x+dx, y+dy) > 0
-                                  for dx,dy in ((.42,0),(-.42,0),(0,.42),(0,-.42)))
-            readiness.append(.045 + .94*texture)
+            splash_reach = .43 + .42*(1-shelter)
+            distance = shore_distance(x, y, water_depth, False, splash_reach)
+            inland = distance / splash_reach
+            blend = inland*inland*(3-2*inland)
+            dry_readiness = .045 + .94*texture
+            wet_readiness = .012 + .18*shelter*texture
+            readiness.append(wet_readiness + (dry_readiness - wet_readiness)*blend)
             base.append(z + .012)
-            depth.append(.12 + .08*texture if close_to_stream else .43 + .04*texture)
+            rim = .025 + .07*shelter*slope
+            inland_depth = .43 + .04*texture
+            depth.append(rim + (inland_depth - rim)*blend)
 
     positions, faces, opacity, thickness = [], [], [], []
     used = {}
@@ -253,6 +276,109 @@ def animate_accumulation(scene, snow, hours):
     scene.frame_end = int(end_frame)
     frame = 1 + 6*hours
     scene.frame_set(int(frame), subframe=frame-int(frame))
+
+
+def apply_rain_water(waterways, seed):
+    """Bake one tile of impact normals for the rain GLB."""
+    uv_name = "Rain ripple UV"
+    tile_size = 16 * RAIN_CELL_SIZE
+    size = 512
+    rng = np.random.default_rng(seed % 2**64)
+    y, x = (np.mgrid[:size, :size] + .5) * (tile_size / size)
+    height = np.zeros_like(x)
+    for row in range(16):
+        for column in range(16):
+            if rng.random() < .32:
+                continue
+            cx, cy = (np.array((column, row)) + rng.uniform(.16, .84, 2)) * RAIN_CELL_SIZE
+            age = rng.uniform(.05, 1)
+            dx = (x - cx + tile_size/2) % tile_size - tile_size/2
+            dy = (y - cy + tile_size/2) % tile_size - tile_size/2
+            radius = np.hypot(dx, dy)
+            wave = (radius - .13*age) / .014
+            height += .0014 * (1-age) * np.exp(-wave**2) * np.cos(2.5*wave)
+    step = 2*tile_size / size
+    dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) / step
+    dy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) / step
+    normal = np.stack((-dx, -dy, np.ones_like(dx)), axis=-1)
+    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+
+    with TemporaryDirectory(prefix="birch-rain-") as scratch:
+        path = Path(scratch) / "rain-ripple-normal.png"
+        write_png(path, normal[::-1]*.5+.5)
+        image = bpy.data.images.load(str(path))
+        image.colorspace_settings.name = "Non-Color"
+        image.pack()
+        image.filepath = "//" + path.name
+
+    for water in waterways:
+        mesh = water.data
+        uv = mesh.uv_layers.new(name=uv_name, do_init=False)
+        # Keep flow UV ordering while exporting tangents in the ripple UV basis.
+        mesh.uv_layers.active = uv
+        uv.active_render = True
+        for loop in mesh.loops:
+            point = water.matrix_world @ mesh.vertices[loop.vertex_index].co
+            uv.data[loop.index].uv = (point.x/tile_size, point.y/tile_size)
+
+    material = waterways[0].data.materials[0]
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    shader = nodes.get("Principled BSDF")
+    shader.inputs["Roughness"].default_value = .23
+    uv = nodes.new("ShaderNodeUVMap")
+    uv.uv_map = uv_name
+    texture = nodes.new("ShaderNodeTexImage")
+    texture.image = image
+    normal_map = nodes.new("ShaderNodeNormalMap")
+    normal_map.uv_map = uv_name
+    links.new(uv.outputs["UV"], texture.inputs["Vector"])
+    links.new(texture.outputs["Color"], normal_map.inputs["Color"])
+    links.new(normal_map.outputs["Normal"], shader.inputs["Normal"])
+    return material
+
+
+def animate_rain_water(material):
+    """Use repeating, independently phased impacts over the existing current."""
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+
+    def math(operation, a, b):
+        node = nodes.new("ShaderNodeMath")
+        node.operation = operation
+        for socket, value in zip(node.inputs, (a, b)):
+            if isinstance(value, (int, float)):
+                socket.default_value = value
+            else:
+                links.new(value, socket)
+        return node.outputs[0]
+
+    # Project onto XY so channel slope and basin height do not skew the rings.
+    geometry = nodes.new("ShaderNodeNewGeometry")
+    planar = nodes.new("ShaderNodeVectorMath")
+    planar.operation = "MULTIPLY"
+    planar.inputs[1].default_value = (1, 1, 0)
+    links.new(geometry.outputs["Position"], planar.inputs[0])
+    cells = nodes.new("ShaderNodeTexVoronoi")
+    cells.voronoi_dimensions = "2D"
+    cells.inputs["Scale"].default_value = 1/RAIN_CELL_SIZE
+    cells.inputs["Randomness"].default_value = .64
+    links.new(planar.outputs["Vector"], cells.inputs["Vector"])
+    phase = nodes.new("ShaderNodeSeparateColor")
+    links.new(cells.outputs["Color"], phase.inputs[0])
+    clock = nodes.new("ShaderNodeValue").outputs[0]
+    clock.driver_add("default_value").driver.expression = "(frame - 1) / 19"
+    age = math("FRACT", math("ADD", clock, phase.outputs["Red"]), 0)
+    offset = math("SUBTRACT", cells.outputs["Distance"], math("MULTIPLY", age, .40))
+    wave = math("DIVIDE", offset, .044)
+    envelope = math("POWER", 2.71828, math("MULTIPLY", math("MULTIPLY", wave, wave), -1))
+    ring = math("MULTIPLY", envelope, math("COSINE", math("MULTIPLY", wave, 2.5), 0))
+    fade = math("MULTIPLY", math("MINIMUM", math("MULTIPLY", age, 10), 1),
+                math("SUBTRACT", 1, age))
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = .0028
+    current = next(node for node in nodes if node.type == "BUMP" and node != bump)
+    links.new(current.outputs["Normal"], bump.inputs["Normal"])
+    links.new(math("MULTIPLY", ring, fade), bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], nodes.get("Principled BSDF").inputs["Normal"])
 
 
 def apply_atmosphere(scene, sun, mode, seed):
