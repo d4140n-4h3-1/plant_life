@@ -1,0 +1,22 @@
+# Fern Falls
+
+A prototype terrain for testing plateau traversal and deep water. The uphill
+trail climbs at about 25% grade and starts beside a separate ledge route into the
+cave. The cavern extends 12 m behind the cliff and its side entrance stays clear
+of the falling curtain.
+
+Fern River is 15 m wide with a 3.6 m nominal center depth, a shallow gravel entry
+on the opposite bank, and a deeper local plunge pool. A 3.8 m waterfall feeds it
+from the plateau. The waterfall and spray use animated Blender materials.
+
+Run from the repository root with Blender 4.3 or later:
+
+```bash
+blender -b --python-exit-code 1 --python environments/fern-falls/tools/build_fern_falls.py -- \
+  --output-dir /tmp/fern-falls --render --glb
+```
+
+The Blender scene includes riverbank, trail, and cave cameras. The optional GLB
+exports the geometry and basic materials with width and depth metadata. Recreate
+the procedural rock and water detail and volumetric spray in the engine. Terrain
+collision, movement, and swimming belong to the consuming game.
