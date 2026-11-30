@@ -14,6 +14,8 @@ ROCK_UV = "Cliff cross section"
 WIDTH_M = 80
 HEIGHT_M = 12
 BOTTOM_M = -1.5
+STRATA_BEDS = ((.30, .115), (1.20, .25), (2.10, .115), (3.30, .28),
+               (4.78, .17), (5.52, .30), (6.68, .11), (7.48, .22), (8.57, .28))
 
 
 def bed_height(x, elevation):
@@ -25,11 +27,11 @@ def blend(a, b, t):
     return np.asarray(a) + (np.asarray(b) - a) * t[..., None]
 
 
-def texture_maps():
+def texture_maps(seed, waterfall_x=None):
     width, height = 3072, 640
     x = (np.arange(width)[None, :] + .5)*WIDTH_M/width - WIDTH_M/2
     z = (np.arange(height)[:, None] + .5)*HEIGHT_M/height + BOTTOM_M
-    rng = np.random.default_rng(291)
+    rng = np.random.default_rng((seed ^ 291) % (2**64))
 
     def noise(px, pz):
         """Smooth a seeded lattice in physical meters."""
@@ -49,9 +51,7 @@ def texture_maps():
     eroded_height = z + .24*(mottling-.5)
     soil = np.zeros_like(mottling)
     exposed = np.clip((erosion-.19)/.38, 0, 1)
-    for elevation, thickness in ((.30, .115), (1.20, .25), (2.10, .115),
-                                 (3.30, .28), (4.78, .17), (5.52, .30),
-                                 (6.68, .11), (7.48, .22), (8.57, .28)):
+    for elevation, thickness in STRATA_BEDS:
         seam = abs(eroded_height - bed_height(x, elevation))
         band = np.clip((thickness*(.20+1.12*mottling)-seam)/.11, 0, 1) * exposed
         soil = np.maximum(soil, band)
@@ -62,20 +62,30 @@ def texture_maps():
     cracks = np.clip(1-abs(joints-.57)*28, 0, 1) * (1-soil)
     bedding = .5+.5*np.sin((z - bed_height(x, 0))*24)
     color = blend(cool_stone, dirt, soil) * (1-.34*cracks[..., None])
-    color *= (.89+.11*bedding)[..., None]
+    color *= (.95+.05*bedding)[..., None]
+    moss_field = noise(x*.68, z*1.8)
+    damp_base = np.exp(-((z-.34)/1.62)**2)
+    moss = np.clip((moss_field-.56)*2.8, 0, 1)*(.55*damp_base + .35*soil)
+    color = blend(color, (.23, .31, .14), moss)
+    if waterfall_x is not None:
+        spray = np.exp(-((x-waterfall_x+.21*np.sin(z*1.4))/(2.8+.8*erosion))**2)
+        wet = np.maximum(damp_base, spray*(.40+.55*erosion))
+    else:
+        wet = damp_base
+    color *= (1-.34*wet*(.55+.45*mottling))[..., None]
     relief = .022*mottling + .010*grit + .003*flecks - .034*soil - .015*cracks
     relief += .006*bedding*(1-soil)
     dz, dx = np.gradient(relief, HEIGHT_M/height, WIDTH_M/width)
     normals = np.stack((-dx, -dz, np.ones_like(dx)), axis=-1)
     normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
-    roughness = (.71 + .19*soil + .07*grit).clip(0, 1)
+    roughness = (.71 + .19*soil + .07*grit - .26*wet + .08*moss).clip(0, 1)
     orm = np.stack((np.ones_like(roughness), roughness, np.zeros_like(roughness)), axis=-1)
     return (("cliff-dirt-rock-color", color, "sRGB"),
             ("cliff-dirt-rock-normal", normals*.5+.5, "Non-Color"),
             ("cliff-dirt-rock-orm", orm, "Non-Color"))
 
 
-def add_cliff_texture(material):
+def add_cliff_texture(material, seed=0, waterfall_x=None):
     material["cross_section_uv"] = ROCK_UV
     nodes, links = material.node_tree.nodes, material.node_tree.links
     shader = nodes.get("Principled BSDF")
@@ -83,7 +93,7 @@ def add_cliff_texture(material):
     uv.uv_map = ROCK_UV
     textures = []
     with TemporaryDirectory(prefix="fern-cliff-") as scratch:
-        for name, pixels, colorspace in texture_maps():
+        for name, pixels, colorspace in texture_maps(seed, waterfall_x):
             path = Path(scratch) / (name + ".png")
             write_png(path, pixels[::-1])
             node = nodes.new("ShaderNodeTexImage")

@@ -18,3 +18,12 @@ dead leaves near leaf litter or recently fallen branches. The
 accepts `--seed`, `--count`, and `--kind mixed|bare|leafy`. Record the seed when
 building a scene and draw from several GLBs with varied rotations to break up
 repetition.
+
+# Generating Fern Falls
+
+Use the [Fern Falls Python builder](environments/fern-falls/README.md) for the
+connected rivers, waterfall, cliff, cave, and river vegetation. Run it through
+Blender from the repository root. Pass a seed and a separate output directory
+for each variant. Keep generated Blend, GLB, and preview files outside Git.
+The authored route and river connections stay fixed across seeds. Use the
+exported `_FLOW_SPEED` field when wiring a swimming controller.

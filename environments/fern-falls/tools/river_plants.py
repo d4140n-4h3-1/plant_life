@@ -46,8 +46,8 @@ def make_prototype(name, rng, crowfoot):
     return mesh
 
 
-def populate_river_plants(bed_height, bank, width, fall_x, water_z):
-    rng = Random(6418)
+def populate_river_plants(bed_height, bank, width, fall_x, water_z, seed=0):
+    rng = Random(seed ^ 6418)
     group = bpy.data.collections.new("Submerged river vegetation")
     bpy.context.scene.collection.children.link(group)
     species = (

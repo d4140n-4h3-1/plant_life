@@ -5,28 +5,59 @@ trail climbs at about 25% grade and starts beside a separate ledge route into th
 cave. The cavern extends 12 m behind the cliff and its side entrance stays clear
 of the falling curtain.
 
-Fern River varies around a nominal 15 m width and has a 3.6 m nominal center
+Fern River varies around a nominal 15 m width and has a 4.2 m nominal center
 depth, a shallow gravel entry
 on the opposite bank, and a deeper local plunge pool. A 3.8 m waterfall feeds it
 from the plateau. The falling water forms a continuous sheet with variable
 mesh thickness and follows a ballistic arc at 9.81 m/s², with broken foam spreading
-downstream from the impact. The falling water and spray use animated Blender
-materials. River water-crowfoot and willow pondweed grow in depth-based clusters
+downstream from the impact. The Blender preview varies clarity and roughness with aeration and adds
+animated mist and ballistic impact droplets. River water-crowfoot and willow pondweed grow in depth-based clusters
 below the surface, outside the main plunge pool.
 
 Run from the repository root with Blender 4.3 or later:
 
 ```bash
 blender -b --python-exit-code 1 --python environments/fern-falls/tools/build_fern_falls.py -- \
-  --output-dir /tmp/fern-falls --render --glb
+  --output-dir /tmp/fern-falls --seed 0 --render --glb
 ```
 
-The Blender scene includes riverbank, trail, cave, and underwater cameras.
+The Blender scene includes riverbank, trail, cave, and underwater cameras,
+plus a cliff view at 1.7 m above the gravel bank.
 The underwater volume follows the riverbed and applies wavelength-dependent
 absorption and forward light scattering. Its material is authored for Blender
 Cycles and can be used as a reference for an engine shader. The optional GLB
 exports the geometry and materials with width and depth metadata. The cliff
-color, normal, and roughness maps are generated at build time and embedded in
+color, normal, and roughness maps include soil seams, damp stone, and moss.
+The cliff mesh follows the same beds with recessed seams, undercut ledges, and
+large bluff formations that shape its silhouette. The rock near the waterfall
+is darker and smoother where it stays wet. Seeded vines cling to the upper
+cliff, clear of the waterfall and above the cave approach.
+The maps are generated at build time and embedded in
 both outputs. Recreate the animated water and volumetric spray in the engine. The exported shape represents gravity without runtime water
 simulation. Terrain
 collision, movement, and swimming belong to the consuming game.
+
+## Connected river reaches
+
+The 11.5 m upper river has a 3.4 m center depth. It narrows into a 3.8 m
+outlet that stays 1.8 m deep at its center. The upper river ends at the
+waterfall lip, and the waterfall empties into the lower Fern River.
+
+Both river meshes export a per-vertex `_FLOW_SPEED` attribute in m/s, along
+with downstream directions in Blender coordinates. The upper current
+accelerates through the constriction. A game can sample the field to drive
+swimming or drifting. The Blender scene includes a connected-rivers camera.
+
+## Procedural variants
+
+Run the builder with a different integer `--seed` to vary fractures, cliff
+textures, trees, talus, river plants, foam, and spray. Seed 0 reproduces the
+authored preview. The seed does not move the cave, route, or waterfall lip, so
+variants stay compatible with the same traversal layout. The scene and lower
+river GLB metadata record the seed.
+
+Blender Python callers can add the `tools` directory to their module search
+path and call `build_fern_falls.build(output_dir, seed=17, glb=True)`. The
+builder resets the active Blender file, so run it in a dedicated process or
+file. It always saves a Blend file. `glb=True` adds a GLB and `render=True`
+adds a riverbank still.
