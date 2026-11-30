@@ -11,6 +11,8 @@ from mathutils import Vector
 ENVIRONMENT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ENVIRONMENT.parent / "granite-woodland" / "tools"))
 from build_granite_woodland import load_mesh
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cliff_textures import add_cliff_texture, bed_height, project_cliff_uv
 
 RIVER_WIDTH = 15.0
 RIVER_DEPTH = 3.6
@@ -52,6 +54,8 @@ def surface(name, columns, rows, point, materials, choose=None, smooth=True):
         face.use_smooth = smooth
         if choose:
             face.material_index = choose(face.center, face.index)
+    if any("cross_section_uv" in mat for mat in materials):
+        project_cliff_uv(mesh)
     return obj
 
 
@@ -144,9 +148,10 @@ def build_terrain(soil, path, rock, dark, gravel):
                 low = CAVE_FLOOR
             top = terrain_point((x+39)/78, 0)[2]
             z = low + (top-low)*v
-            strata = sin(4.8*z + .63*sin(x*.8) + .41*cos(x*2.1+z))
-            joints = .13*sin(x*2.9 + .5*z) + .09*sin(x*4.1-2.9*z)
-            ledge = (.18*strata + joints + .13*sin(x*.91+z*1.8))
+            bedding = z - bed_height(x, 0)
+            strata = cos(5.7*bedding) + .35*cos(10.9*bedding + .28*sin(x*.68))
+            joints = .045*sin(x*2.9 + .5*z) + .026*sin(x*4.1-2.9*z)
+            ledge = .10*strata + joints + .09*sin(x*.91+z*1.8)
             ledge *= clamp((top-z)*2.4) * clamp((z-CAVE_FLOOR)*2.4)
             ledge *= clamp(abs(abs(x)-CAVE_HALF_WIDTH)*2.5)
             return x, bank(x)+ledge, z
@@ -216,14 +221,13 @@ def build_water():
     river = surface("Fern River", 170, 18, river_point, (water,))
     river["width_m"] = RIVER_WIDTH
     river["direction_blender"] = [1.0, 0.0, 0.0]
-    fall = material("Aerated falling water", (.24, .47, .48), .28, 5.0,
-                    (.85, .94, .91), (3.1, 1.3, .43))
+    fall = material("Aerated falling water", (.66, .80, .79), .24)
     shader = fall.node_tree.nodes.get("Principled BSDF")
-    shader.inputs["Transmission Weight"].default_value = .28
+    shader.inputs["Transmission Weight"].default_value = .16
     shader.inputs["IOR"].default_value = 1.333
-    noise = next(node for node in fall.node_tree.nodes if node.type == "TEX_NOISE")
-    noise.noise_dimensions = "4D"
-    noise.inputs["W"].driver_add("default_value").driver.expression = "frame*.075"
+    colors = fall.node_tree.nodes.new("ShaderNodeVertexColor")
+    colors.layer_name = "Water aeration"
+    fall.node_tree.links.new(colors.outputs["Color"], shader.inputs["Base Color"])
 
     def feeder(u, v):
         distance = 23*v
@@ -232,33 +236,106 @@ def build_water():
         return x, y, plateau(x)-.25+.035*sin(4*x+3*y)*clamp(distance)
 
     surface("Plateau feeder", 30, 110, feeder, (water,))
-    def curtain(u, v):
-        v = 1-v
-        x = FALL_X + (u-.5)*FALL_WIDTH*(1-.10*sin(pi*v))
-        # The lip starts on the feeder; the landing falls clear of the cave ledge.
-        y = bank(x)*(1-v) + bank(FALL_X)*v - 3.30*v**.60 + .06*(sin(u*71+v*13)+.54*cos(u*95-v*25))*sin(pi*v)
-        z = (plateau(x)-.25)*(1-v*v)+.028*v
-        return x, y, z
-    waterfall = surface("Waterfall curtain", 58, 69, curtain, (fall,))
-    waterfall["lip_width_m"] = FALL_WIDTH
+    rng = Random(427)
+    landing_y = bank(FALL_X) - 3.65
+    columns, rows = 96, 80
 
-    foam = material("Impact foam", (.50, .72, .70), .46, 11,
-                    (.92, .98, .95), (1, 2.4, 1))
-    for ring in range(5):
-        def ripple(u, v):
-            a = -u*2*pi
-            radius = .21 + ring*.24 + .07*sin(7*a+ring) + .052*sin(a*13+2*ring)
-            radius += .045*v
-            return (FALL_X+radius*2.35*cos(a), bank(FALL_X)-3.3+radius*sin(a),
-                    .027+ring*.001)
-        surface(f"Impact wash {ring+1}", 96, 1, ripple, (foam,))
+    def curtain(u, v):
+        t = 1-v
+        swell = sin(pi*t)
+        edge = abs(2*u-1)**5
+        cross = (u-.5) * FALL_WIDTH * (1-.045*swell+.035*t)
+        cross += edge*t*(.075*sin(33*t+8*u) + .045*sin(75*t-18*u))
+        x = FALL_X + cross
+        # A broad sheet accelerates from the lip, with uneven ridges in its face.
+        ridge = .065*sin(43*u+6*t) + .038*sin(107*u-15*t) + .12*sin(16*u+8*t)
+        y = bank(x)*(1-t) + landing_y*t + ridge*t
+        z = (plateau(x)-.25)*(1-t*t) + .026*t
+        return x, y, z
+
+    waterfall = surface("Waterfall curtain", columns, rows, curtain, (fall,))
+    waterfall["lip_width_m"] = FALL_WIDTH
+    tint = waterfall.data.color_attributes.new(name="Water aeration", type="FLOAT_COLOR", domain="POINT")
+    thickness = waterfall.vertex_groups.new(name="Water thickness")
+    for index, sample in enumerate(tint.data):
+        u = (index % (columns+1))/columns
+        t = 1-(index // (columns+1))/rows
+        surge = .16*sin(22*u+7*t) + .12*cos(54*u-3*t+sin(11*t))
+        surge += .07*sin(107*u+16*t)
+        air = clamp(.45 + .35*t + surge + .17*t**5)
+        sample.color = (.27+.69*air, .44+.54*air, .47+.50*air, 1)
+        thickness.add([index], clamp(.15+.85*t + .18*sin(16*u+7*t)*t), "REPLACE")
+    waterfall.data.color_attributes.active_color = tint
+    solid = waterfall.modifiers.new("Water sheet thickness", "SOLIDIFY")
+    solid.vertex_group = thickness.name
+    solid.thickness = .32
+    solid.thickness_vertex_group = .25
+    solid.offset = -1
+    with bpy.context.temp_override(object=waterfall):
+        bpy.ops.object.modifier_apply(modifier=solid.name)
+
+    foam = material("Scattered whitewater", (.72, .83, .80), .38)
+    for patch in range(91):
+        downstream = rng.random()**2
+        x = FALL_X + rng.uniform(-1.85, 1.85) + 6.3*downstream
+        y = landing_y + rng.uniform(-1, 1)*(.57+1.05*downstream)
+        length = rng.uniform(.065, .56)*(1+.35*downstream)
+        width = rng.uniform(.019, .16)*(1-.55*downstream)
+        phase = rng.uniform(0, 2*pi)
+
+        def fragment(u, v):
+            angle = 2*pi*u
+            rim = v*(1+.24*sin(3*angle+phase)+.16*sin(7*angle-phase))
+            return (x+length*rim*cos(angle),
+                    y+width*rim*sin(angle)+.16*rim*cos(angle)*sin(phase),
+                    .026+.002*(patch % 7))
+
+        surface(f"Whitewater foam {patch+1:02}", 14, 1,
+                lambda u, v: fragment(u, 1-v*.99), (foam,))
+    return fall
+
+
+def animate_waterfall(material):
+    """Advect fine whitewater down the surface in the Blender preview."""
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    shader = nodes.get("Principled BSDF")
+    color = shader.inputs["Base Color"].links[0].from_socket
+    geometry = nodes.new("ShaderNodeNewGeometry")
+    flow = nodes.new("ShaderNodeVectorMath")
+    flow.operation = "ADD"
+    flow.inputs[1].driver_add("default_value", 2).driver.expression = "frame*.36"
+    links.new(geometry.outputs["Position"], flow.inputs[0])
+    scale = nodes.new("ShaderNodeVectorMath")
+    scale.operation = "MULTIPLY"
+    scale.inputs[1].default_value = (1.35, 1.1, .31)
+    links.new(flow.outputs["Vector"], scale.inputs[0])
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 4.7
+    noise.inputs["Detail"].default_value = 3.0
+    links.new(scale.outputs["Vector"], noise.inputs["Vector"])
+    aeration = nodes.new("ShaderNodeValToRGB")
+    aeration.color_ramp.elements[0].position = .32
+    aeration.color_ramp.elements[0].color = (.59, .67, .67, 1)
+    aeration.color_ramp.elements[1].position = .72
+    aeration.color_ramp.elements[1].color = (1, 1, 1, 1)
+    links.new(noise.outputs["Fac"], aeration.inputs[0])
+    tint = nodes.new("ShaderNodeMixRGB")
+    tint.blend_type = "MULTIPLY"
+    tint.inputs[0].default_value = 1
+    links.new(color, tint.inputs[1])
+    links.new(aeration.outputs[0], tint.inputs[2])
+    links.new(tint.outputs[0], shader.inputs["Base Color"])
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = .036
+    links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], shader.inputs["Normal"])
 
 
 def mist():
-    bpy.ops.mesh.primitive_cube_add(size=2, location=(FALL_X, bank(FALL_X)-3.6, 1.05))
+    bpy.ops.mesh.primitive_cube_add(size=2, location=(FALL_X+.33, bank(FALL_X)-3.9, 1.14))
     plume = bpy.context.object
     plume.name = "Waterfall mist"
-    plume.scale = (4.0, 2.35, 1.25)
+    plume.scale = (4.5, 2.65, 1.52)
     mat = bpy.data.materials.new("Soft turbulent spray")
     mat.use_nodes = True
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -284,7 +361,7 @@ def mist():
     density.operation = "MULTIPLY"
     wisps = nodes.new("ShaderNodeMath")
     wisps.operation = "MULTIPLY"
-    wisps.inputs[1].default_value = 1.65
+    wisps.inputs[1].default_value = 3.4
     links.new(noise.outputs["Fac"], wisps.inputs[0])
     links.new(wisps.outputs[0], density.inputs[0])
     links.new(envelope.outputs["Result"], density.inputs[1])
@@ -356,22 +433,20 @@ def main():
     scene.unit_settings.system = "METRIC"
     soil = material("Plateau meadow", (.067, .096, .030), .89, 2.1, (.24, .30, .09))
     path = material("Worn footpath", (.18, .134, .083), .92, 4.4, (.40, .32, .22))
-    rock = material("Layered siltstone", (.070, .074, .060), .81, 2.65,
-                    (.29, .28, .23), (.64, 1.3, 1.9))
-    rock_ramp = next(node.color_ramp for node in rock.node_tree.nodes if node.type == "VALTORGB")
-    rock_ramp.elements.new(.36).color = (.105, .136, .063, 1)
-    rock_ramp.elements.new(.56).color = (.19, .19, .147, 1)
+    rock = material("Layered siltstone and exposed soil", (.13, .105, .076), .84)
+    add_cliff_texture(rock)
     dark = material("Damp cave walls", (.039, .038, .033), .77, 2.3,
                     (.18, .16, .125), (.51, .74, 1.8))
     gravel = material("Shore and river gravel", (.11, .104, .079), .84, 6.9,
                       (.31, .28, .222))
     riverbed = build_terrain(soil, path, rock, dark, gravel)
-    build_water()
+    fall = build_water()
     dress(riverbed)
     if output.glb:
         bpy.ops.export_scene.gltf(filepath=str(output.output_dir/"fern-falls.glb"),
-                                  export_format="GLB", export_extras=True,
-                                  export_animations=False)
+                                  export_format="GLB", export_extras=True, export_tangents=True,
+                                  export_animations=False, export_vertex_color="ACTIVE")
+    animate_waterfall(fall)
     mist()
     bpy.ops.object.light_add(type="SUN", location=(-12, -16, 21))
     sun = bpy.context.object

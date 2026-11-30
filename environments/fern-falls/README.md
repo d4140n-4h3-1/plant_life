@@ -7,7 +7,10 @@ of the falling curtain.
 
 Fern River is 15 m wide with a 3.6 m nominal center depth, a shallow gravel entry
 on the opposite bank, and a deeper local plunge pool. A 3.8 m waterfall feeds it
-from the plateau. The waterfall and spray use animated Blender materials.
+from the plateau. The falling water forms a continuous sheet with variable
+mesh thickness, with broken foam spreading
+downstream from the impact. The falling water and spray use animated Blender
+materials.
 
 Run from the repository root with Blender 4.3 or later:
 
@@ -17,6 +20,7 @@ blender -b --python-exit-code 1 --python environments/fern-falls/tools/build_fer
 ```
 
 The Blender scene includes riverbank, trail, and cave cameras. The optional GLB
-exports the geometry and basic materials with width and depth metadata. Recreate
-the procedural rock and water detail and volumetric spray in the engine. Terrain
+exports the geometry and materials with width and depth metadata. The cliff
+color, normal, and roughness maps are generated at build time and embedded in
+both outputs. Recreate the animated water and volumetric spray in the engine. Terrain
 collision, movement, and swimming belong to the consuming game.

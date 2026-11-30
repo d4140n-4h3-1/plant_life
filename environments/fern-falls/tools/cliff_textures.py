@@ -1,0 +1,118 @@
+"""Build an exportable cross-section of weathered stone and exposed soil."""
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+import bpy
+import numpy as np
+
+ASSETS = Path(__file__).resolve().parents[3] / "assets"
+sys.path.insert(0, str(ASSETS / "conifers" / "pine" / "tools"))
+from build_pine import write_png
+
+ROCK_UV = "Cliff cross section"
+WIDTH_M = 80
+HEIGHT_M = 12
+BOTTOM_M = -1.5
+
+
+def bed_height(x, elevation):
+    """Dip and weathering shared by the cliff profile and its texture."""
+    return elevation + .31*np.sin(x*.14) + .12*np.sin(x*.59) + .07*np.sin(x*1.93)
+
+
+def blend(a, b, t):
+    return np.asarray(a) + (np.asarray(b) - a) * t[..., None]
+
+
+def texture_maps():
+    width, height = 3072, 640
+    x = (np.arange(width)[None, :] + .5)*WIDTH_M/width - WIDTH_M/2
+    z = (np.arange(height)[:, None] + .5)*HEIGHT_M/height + BOTTOM_M
+    rng = np.random.default_rng(291)
+
+    def noise(px, pz):
+        """Smooth a seeded lattice in physical meters."""
+        gx, gz = px - px.min(), pz - pz.min()
+        i, j = gx.astype(int), gz.astype(int)
+        lattice = rng.random((j.max()+2, i.max()+2))
+        u, v = gx-i, gz-j
+        u, v = u*u*(3-2*u), v*v*(3-2*v)
+        low = lattice[j, i]*(1-u) + lattice[j, i+1]*u
+        high = lattice[j+1, i]*(1-u) + lattice[j+1, i+1]*u
+        return low*(1-v) + high*v
+
+    mottling = noise(x*.58, z*1.65)
+    grit = noise(x*12, z*13)
+    flecks = noise(x*31, z*39)
+    erosion = noise(x*.36, z*.94)
+    eroded_height = z + .24*(mottling-.5)
+    soil = np.zeros_like(mottling)
+    exposed = np.clip((erosion-.19)/.38, 0, 1)
+    for elevation, thickness in ((.30, .115), (1.20, .25), (2.10, .115),
+                                 (3.30, .28), (4.78, .17), (5.52, .30),
+                                 (6.68, .11), (7.48, .22), (8.57, .28)):
+        seam = abs(eroded_height - bed_height(x, elevation))
+        band = np.clip((thickness*(.20+1.12*mottling)-seam)/.11, 0, 1) * exposed
+        soil = np.maximum(soil, band)
+
+    cool_stone = blend((.25, .26, .25), (.53, .52, .47), .48*mottling+.34*grit+.18*flecks)
+    dirt = blend((.21, .13, .086), (.53, .37, .245), .46*mottling+.34*grit+.20*flecks)
+    joints = noise(x*1.9 + .6*np.sin(z*.41), z*.52)
+    cracks = np.clip(1-abs(joints-.57)*28, 0, 1) * (1-soil)
+    bedding = .5+.5*np.sin((z - bed_height(x, 0))*24)
+    color = blend(cool_stone, dirt, soil) * (1-.34*cracks[..., None])
+    color *= (.89+.11*bedding)[..., None]
+    relief = .022*mottling + .010*grit + .003*flecks - .034*soil - .015*cracks
+    relief += .006*bedding*(1-soil)
+    dz, dx = np.gradient(relief, HEIGHT_M/height, WIDTH_M/width)
+    normals = np.stack((-dx, -dz, np.ones_like(dx)), axis=-1)
+    normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
+    roughness = (.71 + .19*soil + .07*grit).clip(0, 1)
+    orm = np.stack((np.ones_like(roughness), roughness, np.zeros_like(roughness)), axis=-1)
+    return (("cliff-dirt-rock-color", color, "sRGB"),
+            ("cliff-dirt-rock-normal", normals*.5+.5, "Non-Color"),
+            ("cliff-dirt-rock-orm", orm, "Non-Color"))
+
+
+def add_cliff_texture(material):
+    material["cross_section_uv"] = ROCK_UV
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    shader = nodes.get("Principled BSDF")
+    uv = nodes.new("ShaderNodeUVMap")
+    uv.uv_map = ROCK_UV
+    textures = []
+    with TemporaryDirectory(prefix="fern-cliff-") as scratch:
+        for name, pixels, colorspace in texture_maps():
+            path = Path(scratch) / (name + ".png")
+            write_png(path, pixels[::-1])
+            node = nodes.new("ShaderNodeTexImage")
+            node.image = bpy.data.images.load(str(path))
+            node.image.colorspace_settings.name = colorspace
+            node.image.pack()
+            node.image.filepath = "//" + path.name
+            node.extension = "EXTEND"
+            links.new(uv.outputs["UV"], node.inputs["Vector"])
+            textures.append(node)
+    color, normal, orm = textures
+    links.new(color.outputs["Color"], shader.inputs["Base Color"])
+    tangent = nodes.new("ShaderNodeNormalMap")
+    tangent.uv_map = ROCK_UV
+    links.new(normal.outputs["Color"], tangent.inputs["Color"])
+    links.new(tangent.outputs["Normal"], shader.inputs["Normal"])
+    channels = nodes.new("ShaderNodeSeparateColor")
+    links.new(orm.outputs["Color"], channels.inputs["Color"])
+    links.new(channels.outputs["Green"], shader.inputs["Roughness"])
+    links.new(channels.outputs["Blue"], shader.inputs["Metallic"])
+
+
+def project_cliff_uv(mesh):
+    """Use a common cliff plane, tilted slightly to cover horizontal ledges."""
+    uv = mesh.uv_layers.new(name=ROCK_UV)
+    for polygon in mesh.polygons:
+        for loop_index in polygon.loop_indices:
+            vertex = mesh.vertices[mesh.loops[loop_index].vertex_index]
+            x, y, z = vertex.co
+            if abs(polygon.normal.x) > .95:
+                x += y - 4.6
+            uv.data[loop_index].uv = (x/WIDTH_M+.5, (z+.32*(y-4.6)-BOTTOM_M)/HEIGHT_M)
