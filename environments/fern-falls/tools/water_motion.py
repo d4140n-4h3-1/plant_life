@@ -6,6 +6,39 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 
+def add_water_body(surface, columns, back_at):
+    """Close a continuous water ribbon on its back and sides."""
+    mesh = surface.data
+    stride = columns+1
+    front = [vert.co.copy() for vert in mesh.vertices]
+    faces = [tuple(poly.vertices) for poly in mesh.polygons]
+    count = len(front)
+    back = []
+    for index, point in enumerate(front):
+        row, column = divmod(index, stride)
+        before = front[max(column, index-stride)]
+        after = front[min(count-stride+column, index+stride)]
+        tangent = after-before
+        inward = Vector((0, tangent.z, -tangent.y)).normalized()
+        back.append(back_at(row, column, point, inward))
+
+    boundary = {}
+    for ring in faces:
+        for a, b in zip(ring, ring[1:]+ring[:1]):
+            if (b, a) in boundary:
+                del boundary[b, a]
+            else:
+                boundary[a, b] = None
+    back_faces = [tuple(i+count for i in reversed(ring)) for ring in faces]
+    walls = [(b, a, a+count, b+count) for a, b in boundary]
+    mesh.clear_geometry()
+    mesh.from_pydata(front+back, [], faces+back_faces+walls)
+    for polygon in mesh.polygons:
+        polygon.use_smooth = polygon.index < len(faces)*2
+    mesh.update()
+    return count
+
+
 def collider_tree(objects):
     vertices, faces = [], []
     for obj in objects:

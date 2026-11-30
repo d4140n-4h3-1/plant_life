@@ -102,6 +102,27 @@ toward the river. The foam and preview spray follow that bowed landing line.
 ## Continuous river drop preview
 
 Use `--river-drop` or `build(output_dir, river_drop=True)` to extend the upper
-river mesh over the lip with the same river material. Gravity shapes the drop.
+river mesh over the lip with the same river material. The mesh has a closed
+back and sides. The cliff rim and the underside of the water at the lip both
+follow the generated U-shaped bed. Gravity stretches and thins the drop below
+the lip.
 The preview retains collision-baked droplets at impact. The decorated curtain
 remains the default build.
+
+The upper surface extends slightly inside the banks, so the terrain itself
+sets the visible shoreline between sampled rows. In continuous-drop mode the
+back of the upper water body reaches into the bed. The overlap tapers to zero
+at the lip, where the underside still fits the shared rock rim.
+
+The bank vertex tint fades into dry grass and trail. The river uses measured
+depth for its shallow tint and fades its fine surface ripples near the shore
+in Blender. The bank and water tints both export with the GLB.
+
+The styled waterfall shares the upper river material and depth tint across
+its level join. It has no refracting end cap at that join. Its exported
+`_WATER_AERATION` field marks the transition into whitewater and drives
+animated ripples, transmission, and roughness in Blender.
+
+The styled curtain's underside tapers into the upper river across the level
+approach. At the join the visible surface still uses matching position, depth,
+and tint. The thicker body develops before the drop and remains below it.
