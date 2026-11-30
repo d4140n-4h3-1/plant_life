@@ -16,11 +16,18 @@ HEIGHT_M = 12
 BOTTOM_M = -1.5
 STRATA_BEDS = ((.30, .115), (1.20, .25), (2.10, .115), (3.30, .28),
                (4.78, .17), (5.52, .30), (6.68, .11), (7.48, .22), (8.57, .28))
+# Position, dip, and vertical displacement of the larger fractures.
+FAULTS = ((-23.3, -.18, .34), (-14.1, .17, -.43), (-8.35, -.15, .36),
+          (-4.85, .19, -.26), (4.6, -.24, .47), (8.45, .22, -.38),
+          (13.25, -.19, .39), (19.8, .14, -.51), (28.5, -.23, .35))
 
 
 def bed_height(x, elevation):
     """Dip and weathering shared by the cliff profile and its texture."""
-    return elevation + .31*np.sin(x*.14) + .12*np.sin(x*.59) + .07*np.sin(x*1.93)
+    dip = .24*np.sin(x*.14) + .095*np.sin(x*.59)
+    for center, slope, throw in FAULTS:
+        dip += throw*.5*(1+np.tanh((x-center-slope*(elevation-4))/.24))
+    return elevation + dip
 
 
 def blend(a, b, t):
@@ -50,23 +57,33 @@ def texture_maps(seed, waterfall_x=None):
     erosion = noise(x*.36, z*.94)
     eroded_height = z + .24*(mottling-.5)
     soil = np.zeros_like(mottling)
-    exposed = np.clip((erosion-.19)/.38, 0, 1)
+    exposed = np.clip((erosion-.25)/.44, 0, 1)
     for elevation, thickness in STRATA_BEDS:
         seam = abs(eroded_height - bed_height(x, elevation))
         band = np.clip((thickness*(.20+1.12*mottling)-seam)/.11, 0, 1) * exposed
         soil = np.maximum(soil, band)
 
-    cool_stone = blend((.25, .26, .25), (.53, .52, .47), .48*mottling+.34*grit+.18*flecks)
-    dirt = blend((.21, .13, .086), (.53, .37, .245), .46*mottling+.34*grit+.20*flecks)
+    rock_field = noise(x*.31 + .19*z, z*.73)
+    cool_stone = blend((.23, .24, .22), (.55, .53, .48),
+                       .48*rock_field+.22*mottling+.22*grit+.08*flecks)
+    dirt = blend((.24, .163, .112), (.44, .35, .249), .46*mottling+.34*grit+.20*flecks)
     joints = noise(x*1.9 + .6*np.sin(z*.41), z*.52)
     cracks = np.clip(1-abs(joints-.57)*28, 0, 1) * (1-soil)
+    fracture = np.zeros_like(mottling)
+    for center, slope, _ in FAULTS:
+        fault_x = center+slope*(z-4)+.071*np.sin(z*1.8)
+        fracture = np.maximum(fracture, np.clip(1-abs(x-fault_x)/.14, 0, 1))
+    fracture *= .4+.6*erosion
     bedding = .5+.5*np.sin((z - bed_height(x, 0))*24)
-    color = blend(cool_stone, dirt, soil) * (1-.34*cracks[..., None])
+    color = blend(cool_stone, dirt, soil) * (1-.27*cracks[..., None]-.24*fracture[..., None])
     color *= (.95+.05*bedding)[..., None]
     moss_field = noise(x*.68, z*1.8)
     damp_base = np.exp(-((z-.34)/1.62)**2)
     moss = np.clip((moss_field-.56)*2.8, 0, 1)*(.55*damp_base + .35*soil)
-    color = blend(color, (.23, .31, .14), moss)
+    mineral = noise(x*1.3 + .26*np.sin(z*1.1), z*.38)
+    lichen = np.clip((mineral-.65)*2.4, 0, 1)*(.43+.57*grit)*(1-soil)
+    color = blend(color, (.61, .58, .43), .41*lichen)
+    color = blend(color, (.21, .32, .13), moss)
     if waterfall_x is not None:
         spray = np.exp(-((x-waterfall_x+.21*np.sin(z*1.4))/(2.8+.8*erosion))**2)
         wet = np.maximum(damp_base, spray*(.40+.55*erosion))
@@ -74,7 +91,7 @@ def texture_maps(seed, waterfall_x=None):
         wet = damp_base
     color *= (1-.34*wet*(.55+.45*mottling))[..., None]
     relief = .022*mottling + .010*grit + .003*flecks - .034*soil - .015*cracks
-    relief += .006*bedding*(1-soil)
+    relief += .006*bedding*(1-soil) - .029*fracture + .006*lichen
     dz, dx = np.gradient(relief, HEIGHT_M/height, WIDTH_M/width)
     normals = np.stack((-dx, -dz, np.ones_like(dx)), axis=-1)
     normals /= np.linalg.norm(normals, axis=-1, keepdims=True)

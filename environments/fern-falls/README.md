@@ -133,3 +133,13 @@ transmissive runs and brighter, rougher bands of foam. Use the cameras
 curtain refracts the scene at a water IOR of 1.333. The GLB carries the base
 transmission and IOR along with the impact foam geometry. The moving foam
 and its changing transmission are authored in Blender.
+
+The `Daylight across the shallows` camera shows the near bank at player height.
+Gravel darkens at the waterline, grasses grow in broken shoreline patches,
+and partially submerged rock frames the aerated water below the falls.
+The Blender scene uses an atmospheric sky and warm directional daylight.
+Foam fragments carry a fading coverage mask in the GLB.
+
+The `Fractured cliff close-up` camera shows how dipping faults interrupt the
+cliff beds. The rock geometry and baked texture maps use the same fault
+positions. Mineral stains and lichen vary the rock between the soil seams.

@@ -16,7 +16,7 @@ ENVIRONMENT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ENVIRONMENT.parent / "granite-woodland" / "tools"))
 from build_granite_woodland import load_mesh
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cliff_textures import STRATA_BEDS, add_cliff_texture, bed_height, project_cliff_uv
+from cliff_textures import FAULTS, STRATA_BEDS, add_cliff_texture, bed_height, project_cliff_uv
 from river_plants import populate_river_plants
 from river_shore import add_river_surface, section_shores
 from cliff_vines import add_cliff_vines
@@ -133,6 +133,20 @@ def material(name, color, roughness, texture_scale=None, secondary=None, stretch
     return mat
 
 
+def tint_surface(material, layer_name):
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    shader = nodes.get("Principled BSDF")
+    base = shader.inputs["Base Color"].links[0].from_socket
+    tint = nodes.new("ShaderNodeVertexColor")
+    tint.layer_name = layer_name
+    blend = nodes.new("ShaderNodeMixRGB")
+    blend.blend_type = "MULTIPLY"
+    blend.inputs[0].default_value = 1
+    links.new(base, blend.inputs[1])
+    links.new(tint.outputs["Color"], blend.inputs[2])
+    links.new(blend.outputs[0], shader.inputs["Base Color"])
+
+
 def trail_center(x):
     return 7.8 + .75*sin(x*.18)
 
@@ -222,20 +236,25 @@ def near_upper_water(x, y, buffer):
 
 def cliff_relief(x, z, phase):
     """Project hard beds beside recesses in soil and fractured rock."""
-    dip = bed_height(x, 0)
-    bedding = z-dip
     ledges = 0.0
     for index, (elevation, thickness) in enumerate(STRATA_BEDS):
         # Softer seams undercut the competent ledge above them.
-        seam = (bedding-elevation)/thickness
+        seam = (z-bed_height(x, elevation))/thickness
         recess = clamp(1-abs(seam)*.73)
         ledge = clamp(1-abs(seam-1.85)*.70)
-        continuity = .52+.43*sin(x*.55 + 3.81*index + .58*cos(x*.93) + phase)
+        continuity = clamp(.42+.49*sin(x*.55+3.81*index+.58*cos(x*.93)+phase))
+        continuity *= .60+.40*cos(1.18*x+index*.67)**2
         ledges += continuity*(.22*recess-.49*ledge)
     # Steep fractures offset the face in blocks without turning every bed into a ridge.
     fault = x + .42*z + .28*sin(z*1.1+x*.32)
     block = clamp((sin(fault*1.7 + .75*cos(x*.68) + phase)+.1)*2.7)
-    return ledges + .27*(block-.5) + .13*sin(x*.66+z*.59)
+    fractured = 0.0
+    for center, slope, throw in FAULTS:
+        distance = x-center-slope*(z-4)-.071*sin(z*1.8)
+        recess = clamp(1-abs(distance)/.45)
+        shoulder = clamp(1-abs(distance-.57)/.81)
+        fractured += abs(throw)*(.74*recess-.54*shoulder)
+    return ledges + .29*(block-.5) + .12*sin(x*.66+z*.59) + fractured
 
 
 def plateau_rim(terrain):
@@ -287,6 +306,17 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
     bed = surface("Deep riverbed and gradual gravel entry", 220, 116, riverbed, (gravel,))
     bed["channel_width_m"] = RIVER_WIDTH
     bed["channel_depth_m"] = RIVER_DEPTH
+    moisture = bed.data.color_attributes.new(name="Shore gravel tint", type="FLOAT_COLOR", domain="POINT")
+    for vertex, sample in zip(bed.data.vertices, moisture.data):
+        x, y, z = vertex.co
+        shore_distance = abs(y-outer_bank(x))
+        patch = .54+.26*sin(x*.87+y*1.9)+.18*cos(2.7*x-y*.8)
+        wet = exp(-4.9*abs(z-RIVER_SURFACE_Z))*exp(-.52*shore_distance)
+        loam = clamp((shore_distance-1.4)/3.7)*patch
+        sample.color = (1-.33*wet-.14*loam, 1-.27*wet-.025*loam,
+                        1-.18*wet-.20*loam, 1)
+    bed.data.color_attributes.active_color = moisture
+    tint_surface(gravel, moisture.name)
 
     rim_points = plateau_rim(plateau_mesh)
     _, _, _, lip_level = upper_reach(0)
@@ -453,17 +483,7 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     plateau_data.color_attributes.active_color = bank_tint
 
     for bank_material in plateau_data.materials:
-        nodes, links = bank_material.node_tree.nodes, bank_material.node_tree.links
-        shader = nodes.get("Principled BSDF")
-        base = shader.inputs["Base Color"].links[0].from_socket
-        tint = nodes.new("ShaderNodeVertexColor")
-        tint.layer_name = bank_tint.name
-        blend = nodes.new("ShaderNodeMixRGB")
-        blend.blend_type = "MULTIPLY"
-        blend.inputs[0].default_value = 1
-        links.new(base, blend.inputs[1])
-        links.new(tint.outputs["Color"], blend.inputs[2])
-        links.new(blend.outputs[0], shader.inputs["Base Color"])
+        tint_surface(bank_material, bank_tint.name)
 
     @lru_cache(maxsize=None)
     def upper_mesh_section(distance):
@@ -698,6 +718,12 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     waterfall.data.update()
 
     foam = material("Scattered whitewater", (.72, .83, .80), .38)
+    foam_nodes, foam_links = foam.node_tree.nodes, foam.node_tree.links
+    foam_shader = foam_nodes.get("Principled BSDF")
+    foam_tint = foam_nodes.new("ShaderNodeVertexColor")
+    foam_tint.layer_name = "Foam coverage"
+    foam_links.new(foam_tint.outputs["Color"], foam_shader.inputs["Base Color"])
+    foam_links.new(foam_tint.outputs["Alpha"], foam_shader.inputs["Alpha"])
     for patch in range(91):
         downstream = rng.random()**2
         across = rng.uniform(-1.85, 1.85)
@@ -714,8 +740,16 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
                     y+width*rim*sin(angle)+.16*rim*cos(angle)*sin(phase),
                     .026+.002*(patch % 7))
 
-        surface(f"Whitewater foam {patch+1:02}", 14, 1,
-                lambda u, v: fragment(u, 1-v*.99), (foam,))
+        wash = surface(f"Whitewater foam {patch+1:02}", 14, 3,
+                       lambda u, v: fragment(u, 1-v*.99), (foam,))
+        coverage = wash.data.color_attributes.new(name="Foam coverage", type="FLOAT_COLOR", domain="POINT")
+        for index, sample in enumerate(coverage.data):
+            row, column = divmod(index, 15)
+            edge = (0, .66, .92, .78)[row]
+            breakup = .67+.32*sin(column*.42*2*pi+phase)
+            opacity = edge*breakup*(1-.63*downstream)
+            sample.color = (.69+.21*breakup, .79+.13*breakup, .78+.14*breakup, opacity)
+        wash.data.color_attributes.active_color = coverage
     return river, feeder_water, spray_sources
 
 
@@ -832,6 +866,7 @@ def dress(riverbed, seed):
     )]
     stone = load_mesh("rocks/granite-rocks/granite-cobble.glb")
     slab = load_mesh("rocks/granite-rocks/granite-slab.glb")
+    bank_grass = load_mesh("grasses/woodland-grass-cards/woodland-grass-bank.glb")
     grass = load_mesh("grasses/sheep-fescue/sheep-fescue.glb")
     fern = load_mesh("ferns/hard-fern/hard-fern.glb")
     def instance(name, mesh, x, y, z, scale):
@@ -893,6 +928,37 @@ def dress(riverbed, seed):
         size = rng.uniform(.55, 1.35)
         instance("Understory", grass if rng.random() < .72 else fern, x, y, z-.035, (size,)*3)
 
+    edges = Random(seed ^ 0x4642)
+    for center in (-29, -17, -9, 3.5, 9.8, 15.1, 23.2, 29.7):
+        for _ in range(15):
+            x = center+edges.uniform(-2.3, 2.3)
+            y = outer_bank(x)-edges.uniform(.65, 2.6)
+            z = riverbed((x+41)/82, 1+(y-bank(x))/(river_width(x)+16))[2]
+            if z < .11:
+                continue
+            size = edges.uniform(.56, 1.26)
+            instance("Shore grass patch", bank_grass, x, y, z-.033, (size, size, size))
+    impact_rock = load_mesh("rocks/granite-rocks/granite-boulder.glb")
+    bottom = min(v.co.z for v in impact_rock.vertices)
+    rock_height = max(v.co.z for v in impact_rock.vertices)-bottom
+    for x, distance, size in ((10.3, 2.35, 1.01), (10.0, 2.19, 1.24), (11.9, 2.08, 1.06),
+                              (12.3, 1.96, 1.22), (11.88, 2.41, .91)):
+        y = outer_bank(x)-distance
+        z = riverbed((x+41)/82, 1+(y-bank(x))/(river_width(x)+16))[2]
+        instance("Shore grass patch", bank_grass, x, y, z-.025, (size,)*3)
+
+    for x, distance, size in ((-4.2, 2.82, 2.15), (1.12, 2.90, 1.95), (3.05, 3.14, 1.1),
+                              (8.0, 1.28, 1.26), (10.1, 1.11, 1.15), (11.1, .73, .89)):
+        y = bank(x)-distance if x < 4 else outer_bank(x)-distance
+        z = riverbed((x+41)/82, 1+(y-bank(x))/(river_width(x)+16))[2]
+        if x < 4:
+            # Extend from the bed to the surface so only the crest breaks the water.
+            stretch = (RIVER_SURFACE_Z+.18-z)/rock_height
+            instance("Impact boulder", impact_rock, x, y, z-bottom*stretch-.035,
+                     (size, size*.78, stretch))
+        else:
+            instance("Shore gravel slab", slab, x, y, z, (size, size*.78, size*.84))
+
 
 def setup_camera(name, location, target, lens):
     camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
@@ -952,26 +1018,37 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
         mist()
     solid_water_colliders = [*cliffs, plateau_mesh, bed, bpy.data.objects["Walkable ledge to cave"]]
     solid_water_colliders.extend(obj for obj in scene.objects
-                                 if obj.name.startswith(("Fallen cliff slab", "Waterworn cobble"))
+                                 if obj.name.startswith(("Fallen cliff slab", "Waterworn cobble", "Impact boulder"))
                                  and abs(obj.location.x-FALL_X) < 5)
     droplet_material = material("Sunlit spray droplets", (.76, .88, .88), .16)
     bake_collision_spray(spray_sources, river, solid_water_colliders, GRAVITY, droplet_material, seed)
-    bpy.ops.object.light_add(type="SUN", location=(-12, -16, 21))
+    bpy.ops.object.light_add(type="SUN", location=(-16, -12, 12))
     sun = bpy.context.object
-    sun.data.energy = 2.7
-    sun.data.angle = .27
+    sun.data.energy = 2.45
+    sun.data.angle = .17
+    sun.data.color = (1, .91, .77)
     sun.rotation_euler = (-sun.location).to_track_quat("-Z", "Y").to_euler()
     scene.world = bpy.data.worlds.new("Cloud-bright woodland sky")
     scene.world.use_nodes = True
     background = scene.world.node_tree.nodes.get("Background")
-    background.inputs["Color"].default_value = (.51, .66, .82, 1)
-    background.inputs["Strength"].default_value = .55
+    sky = scene.world.node_tree.nodes.new("ShaderNodeTexSky")
+    sky.sky_type = "HOSEK_WILKIE"
+    sky.sun_direction = sun.location.normalized()
+    sky.turbidity = 3.75
+    sky.ground_albedo = .26
+    scene.world.node_tree.links.new(sky.outputs["Color"], background.inputs["Color"])
+    background.inputs["Strength"].default_value = .82
     scene.camera = setup_camera("Riverbank overview", (15, -22, 8.0), (-5.6, 5.8, 4.1), 30)
     eye_x = 9.4
     eye_y = outer_bank(eye_x)-2.0
     eye_ground = bed_surface(eye_x, eye_y)
+    view_x = 11.3
+    view_y = outer_bank(view_x)-2.85
+    setup_camera("Daylight across the shallows", (view_x, view_y, bed_surface(view_x, view_y)+1.7),
+                 (-1.75, bank(0)-1.0, 4.15), 29)
     setup_camera("Cliff at player height", (eye_x, eye_y, eye_ground+1.70),
                  (-.8, bank(0), 4.8), 28)
+    setup_camera("Fractured cliff close-up", (10, -13.35, 5.5), (.30, 4.5, 4.9), 43)
     setup_camera("Cliff and cave from the river", (10, -16.4, 5.4), (-1.0, 4.7, 4.55), 39)
     setup_camera("Fern River gravel shoreline", (13.2, -19.1, 9.8), (6.5, -7.5, 1.2), 29)
     setup_camera("Waterfall depth from the side", (7.4, -3.6, 10.1), (-1.4, 2.9, 4.9), 29)
