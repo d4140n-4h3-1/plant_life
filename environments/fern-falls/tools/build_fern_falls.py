@@ -1,6 +1,6 @@
 """Generate the Fern Falls terrain, walkable cave and river in meters."""
 import argparse
-from math import cos, exp, pi, sin
+from math import cos, exp, pi, sin, sqrt
 from pathlib import Path
 from random import Random
 import sys
@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cliff_textures import add_cliff_texture, bed_height, project_cliff_uv
 
 RIVER_WIDTH = 15.0
+GRAVITY = 9.81
 RIVER_DEPTH = 3.6
 FALL_WIDTH = 3.8
 FALL_X = -1.55
@@ -28,6 +29,15 @@ def clamp(value):
 
 def bank(x):
     return 4.6 + .50*sin(x*.14) + .26*sin(x*.33)
+
+
+def river_width(x):
+    # A gravel bar constricts the river before it widens below the falls.
+    return RIVER_WIDTH + 1.10*sin(x*.17) + .46*sin(x*.52)
+
+
+def outer_bank(x):
+    return bank(x) - river_width(x)
 
 
 def plateau(x):
@@ -123,12 +133,13 @@ def build_terrain(soil, path, rock, dark, gravel):
 
     def riverbed(u, v):
         x = -41 + 82*u
-        across = 31*v - 31
-        if across < -RIVER_WIDTH:
-            z = min(3.2, (-across-RIVER_WIDTH)*.24)
-            z += .24*sin(x*.32)*clamp((-across-RIVER_WIDTH)/3)
+        width = river_width(x)
+        across = (width+16)*(v-1)
+        if across < -width:
+            z = min(3.2, (-across-width)*.24)
+            z += (.27*sin(x*.40) + .16*cos(x*1.38))*clamp((-across-width)/3)
         else:
-            t = -across/RIVER_WIDTH
+            t = -across/width
             z = -RIVER_DEPTH * sin(pi*t)**1.44
             z -= .65*exp(-((x-FALL_X)/3.4)**2-((across+3.6)/2.4)**2)
         return x, bank(x)+across, z
@@ -160,7 +171,7 @@ def build_terrain(soil, path, rock, dark, gravel):
 
     def shelf(u, v):
         x = -39 + 78*u
-        edge = 2.25 + .27*sin(.47*x)
+        edge = 2.30 + .32*sin(.47*x) + .17*sin(1.18*x)
         z = CAVE_FLOOR + .12*clamp(abs(x)/12)
         return x, bank(x)-edge*(1-v), z
 
@@ -214,12 +225,27 @@ def build_water():
     shader.inputs["Transmission Weight"].default_value = .62
     shader.inputs["IOR"].default_value = 1.333
 
+    tint_node = water.node_tree.nodes.new("ShaderNodeVertexColor")
+    tint_node.layer_name = "Water depth tint"
+    water.node_tree.links.new(tint_node.outputs["Color"], shader.inputs["Base Color"])
+
     def river_point(u, v):
         x = -41+82*u
-        return x, bank(x)-RIVER_WIDTH*(1-v), .012
+        return x, bank(x)-river_width(x)*(1-v), .012
 
-    river = surface("Fern River", 170, 18, river_point, (water,))
+    river = surface("Fern River", 220, 54, river_point, (water,))
     river["width_m"] = RIVER_WIDTH
+    river["width_range_m"] = [RIVER_WIDTH-1.56, RIVER_WIDTH+1.56]
+    tint = river.data.color_attributes.new(name="Water depth tint", type="FLOAT_COLOR", domain="POINT")
+    for vertex, sample in zip(river.data.vertices, tint.data):
+        x, y, _ = vertex.co
+        across = clamp((bank(x)-y)/river_width(x))
+        depth = RIVER_DEPTH*sin(pi*across)**1.44
+        shallow = (1-clamp(depth/1.35))**1.6
+        variation = .004*sin(1.3*y+.41*x)
+        sample.color = (.018+.10*shallow+variation, .075+.07*shallow+variation,
+                        .076+.024*shallow+variation, 1)
+    river.data.color_attributes.active_color = tint
     river["direction_blender"] = [1.0, 0.0, 0.0]
     fall = material("Aerated falling water", (.66, .80, .79), .24)
     shader = fall.node_tree.nodes.get("Principled BSDF")
@@ -235,7 +261,10 @@ def build_water():
         y = bank(x) + distance
         return x, y, plateau(x)-.25+.035*sin(4*x+3*y)*clamp(distance)
 
-    surface("Plateau feeder", 30, 110, feeder, (water,))
+    feeder_water = water.copy()
+    feeder_shader = feeder_water.node_tree.nodes.get("Principled BSDF")
+    feeder_water.node_tree.links.remove(feeder_shader.inputs["Base Color"].links[0])
+    surface("Plateau feeder", 30, 110, feeder, (feeder_water,))
     rng = Random(427)
     landing_y = bank(FALL_X) - 3.65
     columns, rows = 96, 80
@@ -249,12 +278,17 @@ def build_water():
         x = FALL_X + cross
         # A broad sheet accelerates from the lip, with uneven ridges in its face.
         ridge = .065*sin(43*u+6*t) + .038*sin(107*u-15*t) + .12*sin(16*u+8*t)
-        y = bank(x)*(1-t) + landing_y*t + ridge*t
-        z = (plateau(x)-.25)*(1-t*t) + .026*t
+        lip_z = plateau(x)-.25
+        fall_time = sqrt(2*(lip_z-.026)/GRAVITY)
+        elapsed = fall_time*t
+        launch_speed = (bank(x)-landing_y)/fall_time
+        y = bank(x) - launch_speed*elapsed + ridge*t
+        z = lip_z - .5*GRAVITY*elapsed**2
         return x, y, z
 
     waterfall = surface("Waterfall curtain", columns, rows, curtain, (fall,))
     waterfall["lip_width_m"] = FALL_WIDTH
+    waterfall["gravity_m_s2"] = GRAVITY
     tint = waterfall.data.color_attributes.new(name="Water aeration", type="FLOAT_COLOR", domain="POINT")
     thickness = waterfall.vertex_groups.new(name="Water thickness")
     for index, sample in enumerate(tint.data):
@@ -380,6 +414,9 @@ def dress(riverbed):
         "conifers/norway-spruce/norway-spruce.glb",
     )]
     stone = load_mesh("rocks/granite-rocks/granite-cobble.glb")
+    slab = load_mesh("rocks/granite-rocks/granite-slab.glb")
+    grass = load_mesh("grasses/sheep-fescue/sheep-fescue.glb")
+    fern = load_mesh("ferns/hard-fern/hard-fern.glb")
     def instance(name, mesh, x, y, z, scale):
         obj = bpy.data.objects.new(name, mesh)
         bpy.context.collection.objects.link(obj)
@@ -387,10 +424,13 @@ def dress(riverbed):
         obj.rotation_euler.z = rng.random()*2*pi
         obj.scale = scale
 
-    for _ in range(155):
+    for _ in range(205):
         x = rng.uniform(-37, 37)
         y = rng.uniform(bank(x)+1.0, 32)
         if abs(x-feeder_x(y)) < 2.6 or (x < -3 and abs(y-trail_center(x)) < 1.9):
+            continue
+        clearing = .51 + .25*sin(x*.28+y*.22) + .19*cos(y*.52-x*.18)
+        if rng.random() > clearing+.23:
             continue
         if y < 10 and abs(x) < 6:
             continue
@@ -401,8 +441,8 @@ def dress(riverbed):
     for _ in range(260):
         x = rng.uniform(-36, 37)
         if rng.random() < .63:
-            y = bank(x)-RIVER_WIDTH-rng.uniform(-.42, 4.7)
-            z = riverbed((x+41)/82, (y-bank(x)+31)/31)[2]
+            y = outer_bank(x)-rng.uniform(-.42, 4.7)
+            z = riverbed((x+41)/82, 1+(y-bank(x))/(river_width(x)+16))[2]
         else:
             y = bank(x)-rng.uniform(2.1, 2.95)
             z = CAVE_FLOOR - .22
@@ -410,6 +450,31 @@ def dress(riverbed):
                 continue
         size = rng.uniform(.22, 1.55)
         instance("Waterworn cobble", stone, x, y, z, (size*1.2, size, size*.65))
+
+    for _ in range(48):
+        x = rng.uniform(-37, 37)
+        if abs(x) < 5.2:
+            continue
+        y = bank(x)-rng.uniform(2.7, 3.65)
+        z = riverbed((x+41)/82, 1+(y-bank(x))/(river_width(x)+16))[2]
+        size = rng.uniform(.9, 2.0)
+        instance("Fallen cliff slab", slab, x, y, z+.29, (size, size*.80, size*.83))
+
+    for _ in range(460):
+        x = rng.uniform(-37, 37)
+        if rng.random() < .52:
+            y = outer_bank(x)-rng.uniform(.7, 5.8)
+            z = riverbed((x+41)/82, 1+(y-bank(x))/(river_width(x)+16))[2]
+        else:
+            y = bank(x)+rng.uniform(.45, 8)
+            if abs(x-feeder_x(y)) < 2.45 or (x < -3 and abs(y-trail_center(x)) < 1.55):
+                continue
+            z = terrain_point((x+39)/78, (y-bank(x))/28)[2]
+        patch = .56+.29*sin(x*.60+y*.92)*cos(x*.33-y*.53)
+        if rng.random() > patch:
+            continue
+        size = rng.uniform(.55, 1.35)
+        instance("Understory", grass if rng.random() < .72 else fern, x, y, z-.035, (size,)*3)
 
 
 def setup_camera(name, location, target, lens):
