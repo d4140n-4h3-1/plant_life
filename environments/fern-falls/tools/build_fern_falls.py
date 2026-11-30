@@ -332,7 +332,7 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
     return riverbed, bed, plateau_mesh, cliffs
 
 
-def build_water(seed, bed, plateau_mesh):
+def build_water(seed, bed, plateau_mesh, river_drop=False):
     water = material("Deep teal water", (.018, .075, .076), .18, 3.8,
                      (.05, .165, .16), (.70, 2.5, 1))
     shader = water.node_tree.nodes.get("Principled BSDF")
@@ -364,19 +364,12 @@ def build_water(seed, bed, plateau_mesh):
     river.data.color_attributes.active_color = tint
     river["direction_blender"] = [1.0, 0.0, 0.0]
     river["flow_speed_units"] = "m/s"
-    fall = material("Aerated falling water", (.66, .80, .79), .24)
-    shader = fall.node_tree.nodes.get("Principled BSDF")
-    shader.inputs["Transmission Weight"].default_value = .16
-    shader.inputs["IOR"].default_value = 1.333
-    colors = fall.node_tree.nodes.new("ShaderNodeVertexColor")
-    colors.layer_name = "Water aeration"
-    fall.node_tree.links.new(colors.outputs["Color"], shader.inputs["Base Color"])
-
     # Carry the thick falling sheet upstream so its join sits on level water.
     columns, falling_rows, approach_rows = 96, 80, 12
     rows = falling_rows + approach_rows
     upper_rows = 140
-    join_distance = .90
+    join_distance = 0 if river_drop else .90
+    drop_rows = falling_rows if river_drop else 0
 
     plateau_data = plateau_mesh.data
     plateau_data.calc_loop_triangles()
@@ -416,26 +409,32 @@ def build_water(seed, bed, plateau_mesh):
         shallow = (1-clamp(depth/1.2))**1.5
         return (.018+.093*shallow, .075+.063*shallow, .076+.020*shallow)
 
+    landing_y = bank(FALL_X) - 3.65
+    _, _, _, lip_level = upper_reach(0)
+    fall_time = sqrt(2*(lip_level-.026)/GRAVITY)
+
     def feeder(u, v):
-        return approach(u, join_distance+(UPPER_REACH_LENGTH-join_distance)*v)
+        row = v*(upper_rows+drop_rows)
+        if row < drop_rows:
+            x, lip_y, z = approach(u, 0)
+            fraction = 1-row/drop_rows
+            return x, lip_y+(landing_y-lip_y)*fraction, z-.5*GRAVITY*(fall_time*fraction)**2
+        distance = join_distance+(UPPER_REACH_LENGTH-join_distance)*(row-drop_rows)/upper_rows
+        return approach(u, distance)
 
     feeder_water = water.copy()
     feeder_shader = feeder_water.node_tree.nodes.get("Principled BSDF")
     upstream_tint = feeder_shader.inputs["Base Color"].links[0].from_node
     upstream_tint.layer_name = "Upper water depth tint"
-    upstream = surface("Fern Upper River", columns, upper_rows, feeder, (feeder_water,))
+    upstream = surface("Fern Upper River", columns, upper_rows+drop_rows, feeder, (feeder_water,))
     upstream["nominal_width_m"] = UPPER_REACH_WIDTH
     upstream["nominal_depth_m"] = UPPER_REACH_DEPTH
     upstream["outlet_depth_m"] = THROAT_DEPTH
-    upstream["flows_into"] = "Waterfall curtain"
+    upstream["flows_into"] = river.name if river_drop else "Waterfall curtain"
     upstream["direction_blender"] = [0.0, -1.0, 0.0]
     rng = Random(seed ^ 427)
-    landing_y = bank(FALL_X) - 3.65
-    _, _, _, lip_level = upper_reach(0)
-    fall_time = sqrt(2*(lip_level-.026)/GRAVITY)
-
     def curtain_bow(u):
-        return CURTAIN_BOW_M*upper_depth_fraction(2*u-1)
+        return 0 if river_drop else CURTAIN_BOW_M*upper_depth_fraction(2*u-1)
 
     launch_speed = (bank(FALL_X)-landing_y+curtain_bow(.5))/fall_time
     # Depth and speed both use the parabolic profile, whose squared mean is 8/15.
@@ -447,9 +446,20 @@ def build_water(seed, bed, plateau_mesh):
                                                       domain="POINT")
     current = upstream.data.attributes["_FLOW_SPEED"]
     depth_field = upstream.data.attributes["_WATER_DEPTH"]
+    lip_depths = [depth_at(approach(i/columns, 0)[0], 0, lip_level)
+                  for i in range(columns+1)] if river_drop else []
     for index, sample in enumerate(current.data):
-        column, row = index % (columns+1), index // (columns+1)
-        distance = join_distance+(UPPER_REACH_LENGTH-join_distance)*row/upper_rows
+        row, column = divmod(index, columns+1)
+        if row < drop_rows:
+            depth = lip_depths[column]
+            upper_colors.data[index].color = (*upper_water_tint(depth), 1)
+            # Open-air speed combines the horizontal launch and vertical acceleration.
+            u = column/columns
+            horizontal = (approach(u, 0)[1]-landing_y)/fall_time
+            elapsed = fall_time*(1-row/drop_rows)
+            sample.value = sqrt(horizontal**2+(GRAVITY*elapsed)**2)
+            continue
+        distance = join_distance+(UPPER_REACH_LENGTH-join_distance)*(row-drop_rows)/upper_rows
         left, right, depth, level = upper_section(round(distance, 8))
         across = abs(2*column/columns-1)
         local_depth = depth_at(upstream.data.vertices[index].co.x, distance, level)
@@ -459,7 +469,25 @@ def build_water(seed, bed, plateau_mesh):
     upstream.data.color_attributes.active_color = upper_colors
     upstream["flow_speed_units"] = "m/s"
     upstream["discharge_m3_s"] = discharge
-    river["receives_from"] = "Waterfall curtain"
+    river["receives_from"] = upstream.name if river_drop else "Waterfall curtain"
+    spray_sources = []
+    for column in range(3, columns-2):
+        u = column/columns
+        point = approach(u, 0)
+        speed = (point[1]-landing_y+curtain_bow(u))/fall_time
+        spray_sources.append((point, speed))
+    if river_drop:
+        upstream["gravity_m_s2"] = GRAVITY
+        upstream["fall_mode"] = "continuous river surface"
+        return river, None, spray_sources
+
+    fall = material("Aerated falling water", (.66, .80, .79), .24)
+    shader = fall.node_tree.nodes.get("Principled BSDF")
+    shader.inputs["Transmission Weight"].default_value = .16
+    shader.inputs["IOR"].default_value = 1.333
+    colors = fall.node_tree.nodes.new("ShaderNodeVertexColor")
+    colors.layer_name = "Water aeration"
+    fall.node_tree.links.new(colors.outputs["Color"], shader.inputs["Base Color"])
 
     def curtain(u, v):
         row = v*rows
@@ -534,12 +562,6 @@ def build_water(seed, bed, plateau_mesh):
 
         surface(f"Whitewater foam {patch+1:02}", 14, 1,
                 lambda u, v: fragment(u, 1-v*.99), (foam,))
-    spray_sources = []
-    for column in range(3, columns-2):
-        u = column/columns
-        point = approach(u, 0)
-        speed = (point[1]-landing_y+curtain_bow(u))/fall_time
-        spray_sources.append((point, speed))
     return river, fall, spray_sources
 
 
@@ -711,7 +733,7 @@ def setup_camera(name, location, target, lens):
     return camera
 
 
-def build(output_dir, *, seed=0, glb=False, render=False):
+def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
     """Generate Fern Falls in Blender and return the resulting scene.
 
     This resets the current Blender scene. The seed varies fractured rock,
@@ -732,7 +754,7 @@ def build(output_dir, *, seed=0, glb=False, render=False):
     gravel = material("Shore and river gravel", (.11, .104, .079), .84, 6.9,
                       (.31, .28, .222))
     riverbed, bed, plateau_mesh, cliffs = build_terrain(soil, path, rock, dark, gravel, seed)
-    river, fall, spray_sources = build_water(seed, bed, plateau_mesh)
+    river, fall, spray_sources = build_water(seed, bed, plateau_mesh, river_drop)
     pooled_water = material("Still pooled water", (.23, .35, .30), .12)
     pool_shader = pooled_water.node_tree.nodes.get("Principled BSDF")
     pool_shader.inputs["Transmission Weight"].default_value = .84
@@ -755,8 +777,9 @@ def build(output_dir, *, seed=0, glb=False, render=False):
                                   export_animations=False, export_vertex_color="ACTIVE",
                                   export_attributes=True)
     add_underwater_volume(river, bed_surface)
-    animate_waterfall(fall)
-    mist()
+    if fall is not None:
+        animate_waterfall(fall)
+        mist()
     solid_water_colliders = [*cliffs, plateau_mesh, bed, bpy.data.objects["Walkable ledge to cave"]]
     solid_water_colliders.extend(obj for obj in scene.objects
                                  if obj.name.startswith(("Fallen cliff slab", "Waterworn cobble"))
@@ -811,8 +834,10 @@ def main():
     parser.add_argument("--seed", type=int, default=0, help="Deterministic scene variation")
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--glb", action="store_true")
+    parser.add_argument("--river-drop", action="store_true", help="Extend the upper river itself into the drop")
     options = parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
-    build(options.output_dir, seed=options.seed, glb=options.glb, render=options.render)
+    build(options.output_dir, seed=options.seed, glb=options.glb, render=options.render,
+          river_drop=options.river_drop)
 
 
 if __name__ == "__main__":

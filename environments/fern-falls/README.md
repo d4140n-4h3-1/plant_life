@@ -98,3 +98,10 @@ approach shares the same shore samples as the upper river.
 The upper bed has a rounded U-shaped cross-section. The waterfall stays level
 across the lip and opens into a U-shaped curtain as its center travels farther
 toward the river. The foam and preview spray follow that bowed landing line.
+
+## Continuous river drop preview
+
+Use `--river-drop` or `build(output_dir, river_drop=True)` to extend the upper
+river mesh over the lip with the same river material. Gravity shapes the drop.
+The preview retains collision-baked droplets at impact. The decorated curtain
+remains the default build.
