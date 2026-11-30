@@ -740,31 +740,47 @@ def animate_waterfall(material):
     noise.inputs["Scale"].default_value = 4.7
     noise.inputs["Detail"].default_value = 3.0
     links.new(scale.outputs["Vector"], noise.inputs["Vector"])
-    aeration = nodes.new("ShaderNodeValToRGB")
-    aeration.color_ramp.elements[0].position = .32
-    aeration.color_ramp.elements[0].color = (.47, .57, .57, 1)
-    aeration.color_ramp.elements[1].position = .72
-    aeration.color_ramp.elements[1].color = (1, 1, 1, 1)
-    links.new(noise.outputs["Fac"], aeration.inputs[0])
+    foam_pattern = nodes.new("ShaderNodeMapRange")
+    foam_pattern.label = "Clear runs between drifting foam"
+    foam_pattern.interpolation_type = "SMOOTHSTEP"
+    foam_pattern.inputs["From Min"].default_value = .37
+    foam_pattern.inputs["From Max"].default_value = .68
+    foam_pattern.inputs["To Max"].default_value = .84
+    links.new(noise.outputs["Fac"], foam_pattern.inputs["Value"])
+    foam = nodes.new("ShaderNodeMath")
+    foam.operation = "MULTIPLY"
+    links.new(foam_pattern.outputs["Result"], foam.inputs[0])
+    links.new(aeration_mask.outputs["Fac"], foam.inputs[1])
+
     tint = nodes.new("ShaderNodeMixRGB")
-    tint.blend_type = "MULTIPLY"
-    links.new(aeration_mask.outputs["Fac"], tint.inputs[0])
+    links.new(foam.outputs[0], tint.inputs[0])
     links.new(color, tint.inputs[1])
-    links.new(aeration.outputs[0], tint.inputs[2])
+    tint.inputs[2].default_value = (.91, .96, .95, 1)
     links.new(tint.outputs[0], shader.inputs["Base Color"])
+
     bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Distance"].default_value = .036
+    bump.inputs["Distance"].default_value = .023
     links.new(noise.outputs["Fac"], bump.inputs["Height"])
-    links.new(aeration_mask.outputs["Fac"], bump.inputs["Strength"])
+    links.new(foam.outputs[0], bump.inputs["Strength"])
     links.new(river_ripples, bump.inputs["Normal"])
     links.new(bump.outputs["Normal"], shader.inputs["Normal"])
-    for name, low, high in (("Transmission Weight", .62, .085), ("Roughness", .18, .30)):
-        variation = nodes.new("ShaderNodeMapRange")
-        variation.inputs["To Min"].default_value = low
-        variation.inputs["To Max"].default_value = high
-        links.new(aeration_mask.outputs["Fac"], variation.inputs["Value"])
-        links.new(variation.outputs["Result"], shader.inputs[name])
 
+    # Start with river values on the approach and let aerated patches scatter light.
+    for name, river_value, clear_bias, foam_bias in (
+        ("Transmission Weight", .62, .16, -.65),
+        ("Roughness", .18, -.125, .30),
+    ):
+        clear = nodes.new("ShaderNodeMath")
+        clear.operation = "MULTIPLY_ADD"
+        links.new(aeration_mask.outputs["Fac"], clear.inputs[0])
+        clear.inputs[1].default_value = clear_bias
+        clear.inputs[2].default_value = river_value
+        scatter = nodes.new("ShaderNodeMath")
+        scatter.operation = "MULTIPLY_ADD"
+        links.new(foam.outputs[0], scatter.inputs[0])
+        scatter.inputs[1].default_value = foam_bias
+        links.new(clear.outputs[0], scatter.inputs[2])
+        links.new(scatter.outputs[0], shader.inputs[name])
 
 def mist():
     bpy.ops.mesh.primitive_cube_add(size=2, location=(FALL_X+.33, bank(FALL_X)-4.18, 1.14))
@@ -963,6 +979,8 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
     setup_camera("Waterfall lip pools", (7.0, 1.0, 14.8), (-.65, 7.3, 8.3), 30)
     setup_camera("Connected rivers overview", (22, -21, 33), (-.5, 12, 4.6), 32)
     setup_camera("Trail overview", (2.7, -9.5, 17.8), (-16, 7, 4.7), 28)
+    setup_camera("Through the falls from the river", (-5.35, -13.2, 4.45), (-1.2, 5.4, 3.3), 40)
+    setup_camera("From behind the falls", (-1.14, bank(-1.14)+2.1, 2.93), (-1.55, -.3, 3.0), 24)
     setup_camera("Cave approach", (7.6, 3.47, 3.24), (1.2, 7.6, 2.72), 26)
     pondweed = min((plant for plant in river_plants.objects if plant.name.startswith("Willow pondweed")),
                    key=lambda plant: abs(plant.location.x-11)+max(0, plant.location.y+6)*3)

@@ -126,3 +126,10 @@ animated ripples, transmission, and roughness in Blender.
 The styled curtain's underside tapers into the upper river across the level
 approach. At the join the visible surface still uses matching position, depth,
 and tint. The thicker body develops before the drop and remains below it.
+
+In the Blender preview, the styled fall alternates between partly
+transmissive runs and brighter, rougher bands of foam. Use the cameras
+`Through the falls from the river` and `From behind the falls` to see how the
+curtain refracts the scene at a water IOR of 1.333. The GLB carries the base
+transmission and IOR along with the impact foam geometry. The moving foam
+and its changing transmission are authored in Blender.
