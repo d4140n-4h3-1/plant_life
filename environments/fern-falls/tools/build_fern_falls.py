@@ -16,6 +16,7 @@ from cliff_textures import STRATA_BEDS, add_cliff_texture, bed_height, project_c
 from river_plants import populate_river_plants
 from cliff_vines import add_cliff_vines
 from underwater import add_underwater_volume
+from terrain_pools import add_terrain_pools
 
 RIVER_WIDTH = 15.0
 RIVER_SURFACE_Z = .012
@@ -122,9 +123,11 @@ def upper_reach(distance):
     taper = clamp((distance-4)/14)
     blend = taper*taper*(3-2*taper)
     center = FALL_X + blend*(2.75+.80*sin(distance*.22))
-    width = FALL_WIDTH + (UPPER_REACH_WIDTH-FALL_WIDTH)*blend
-    depth = THROAT_DEPTH + (UPPER_REACH_DEPTH-THROAT_DEPTH)*blend
-    level = plateau(FALL_X)-.25 + .012*distance
+    # A rock sill keeps a wide, quiet pocket just upstream of the narrow lip.
+    lip_pool = sin(pi*clamp(distance/5.4))**2
+    width = FALL_WIDTH + (UPPER_REACH_WIDTH-FALL_WIDTH)*blend + 2.5*lip_pool
+    depth = THROAT_DEPTH + (UPPER_REACH_DEPTH-THROAT_DEPTH)*blend + .28*lip_pool
+    level = plateau(FALL_X)-.25 + .012*max(0, distance-4.5)
     return center, width, depth, level
 
 
@@ -166,7 +169,14 @@ def terrain_point(u, v):
         return x, y, bed
     blend = clamp((across-1)*width/.9)
     berm = .24*blend*(1-blend)
-    return x, y, level*(1-blend) + dry_ground*blend + berm
+    ground = level*(1-blend) + dry_ground*blend + berm
+    # Eroded pockets sit outside the active channel and retain water behind their rims.
+    for pocket_x, pocket_distance, radius_x, radius_y in ((2.75, 1.45, .82, .72),
+                                                           (-4.8, 1.65, .73, .72),
+                                                           (3.05, 3.42, .72, .83)):
+        radius = ((x-pocket_x)/radius_x)**2 + ((distance-pocket_distance)/radius_y)**2
+        ground -= .29*clamp(1-radius)**2
+    return x, y, ground
 
 
 def near_upper_water(x, y, buffer):
@@ -293,7 +303,7 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
         x, y, ceiling = cave_section(1-u, 1)
         return x, y, CAVE_FLOOR + v*(ceiling-CAVE_FLOOR)
     surface("Cave back wall", 56, 12, back_wall, (dark,))
-    return riverbed, cliffs
+    return riverbed, bed, plateau_mesh, cliffs
 
 
 def build_water(seed):
@@ -655,8 +665,16 @@ def build(output_dir, *, seed=0, glb=False, render=False):
                     (.18, .16, .125), (.51, .74, 1.8))
     gravel = material("Shore and river gravel", (.11, .104, .079), .84, 6.9,
                       (.31, .28, .222))
-    riverbed, cliffs = build_terrain(soil, path, rock, dark, gravel, seed)
+    riverbed, bed, plateau_mesh, cliffs = build_terrain(soil, path, rock, dark, gravel, seed)
     river, fall = build_water(seed)
+    pooled_water = material("Still pooled water", (.23, .35, .30), .12)
+    pool_shader = pooled_water.node_tree.nodes.get("Principled BSDF")
+    pool_shader.inputs["Transmission Weight"].default_value = .84
+    pool_shader.inputs["IOR"].default_value = 1.333
+    add_terrain_pools(plateau_mesh, lambda x, y: near_upper_water(x, y, 0),
+                      pooled_water, "Plateau spill-level pools")
+    add_terrain_pools(bed, lambda x, y: outer_bank(x) <= y <= bank(x),
+                      pooled_water, "Riverbank spill-level pools")
     dress(riverbed, seed)
     add_cliff_vines(cliffs, bank, CAVE_FLOOR+2.35, seed)
 
@@ -691,6 +709,7 @@ def build(output_dir, *, seed=0, glb=False, render=False):
     setup_camera("Cliff at player height", (eye_x, eye_y, eye_ground+1.70),
                  (-.8, bank(0), 4.8), 28)
     setup_camera("Cliff and cave from the river", (10, -16.4, 5.4), (-1.0, 4.7, 4.55), 39)
+    setup_camera("Waterfall lip pools", (7.0, 1.0, 14.8), (-.65, 7.3, 8.3), 30)
     setup_camera("Connected rivers overview", (22, -21, 33), (-.5, 12, 4.6), 32)
     setup_camera("Trail overview", (2.7, -9.5, 17.8), (-16, 7, 4.7), 28)
     setup_camera("Cave approach", (7.6, 3.47, 3.24), (1.2, 7.6, 2.72), 26)

@@ -61,3 +61,13 @@ path and call `build_fern_falls.build(output_dir, seed=17, glb=True)`. The
 builder resets the active Blender file, so run it in a dedicated process or
 file. It always saves a Blend file. `glb=True` adds a GLB and `render=True`
 adds a riverbank still.
+
+## Pooled water
+
+The upper river spreads into a nearly level pool immediately above the narrow
+waterfall lip. A build-time terrain pass fills depressions on the plateau and
+riverbank to their lowest spill elevation, treating the active channels and
+terrain edges as drains. It adds one static mesh per terrain surface and
+skips fill levels with less than 2.5 cm of retained depth.
+The pool geometry exports to GLB. The `Waterfall lip pools` camera shows the
+wide lip pool and nearby rain-fed rock hollows.
