@@ -11,7 +11,8 @@ on the opposite bank, and a deeper local plunge pool. A 3.8 m waterfall feeds it
 from the plateau. The falling water forms a continuous sheet with variable
 mesh thickness and follows a ballistic arc at 9.81 m/s², with broken foam spreading
 downstream from the impact. The falling water and spray use animated Blender
-materials.
+materials. River water-crowfoot and willow pondweed grow in depth-based clusters
+below the surface, outside the main plunge pool.
 
 Run from the repository root with Blender 4.3 or later:
 
@@ -20,7 +21,10 @@ blender -b --python-exit-code 1 --python environments/fern-falls/tools/build_fer
   --output-dir /tmp/fern-falls --render --glb
 ```
 
-The Blender scene includes riverbank, trail, and cave cameras. The optional GLB
+The Blender scene includes riverbank, trail, cave, and underwater cameras.
+The underwater volume follows the riverbed and applies wavelength-dependent
+absorption and forward light scattering. Its material is authored for Blender
+Cycles and can be used as a reference for an engine shader. The optional GLB
 exports the geometry and materials with width and depth metadata. The cliff
 color, normal, and roughness maps are generated at build time and embedded in
 both outputs. Recreate the animated water and volumetric spray in the engine. The exported shape represents gravity without runtime water

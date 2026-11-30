@@ -13,8 +13,11 @@ sys.path.insert(0, str(ENVIRONMENT.parent / "granite-woodland" / "tools"))
 from build_granite_woodland import load_mesh
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cliff_textures import add_cliff_texture, bed_height, project_cliff_uv
+from river_plants import populate_river_plants
+from underwater import add_underwater_volume
 
 RIVER_WIDTH = 15.0
+RIVER_SURFACE_Z = .012
 GRAVITY = 9.81
 RIVER_DEPTH = 3.6
 FALL_WIDTH = 3.8
@@ -139,7 +142,7 @@ def build_terrain(soil, path, rock, dark, gravel):
             z = min(3.2, (-across-width)*.24)
             z += (.27*sin(x*.40) + .16*cos(x*1.38))*clamp((-across-width)/3)
         else:
-            t = -across/width
+            t = clamp(-across/width)
             z = -RIVER_DEPTH * sin(pi*t)**1.44
             z -= .65*exp(-((x-FALL_X)/3.4)**2-((across+3.6)/2.4)**2)
         return x, bank(x)+across, z
@@ -231,7 +234,7 @@ def build_water():
 
     def river_point(u, v):
         x = -41+82*u
-        return x, bank(x)-river_width(x)*(1-v), .012
+        return x, bank(x)-river_width(x)*(1-v), RIVER_SURFACE_Z
 
     river = surface("Fern River", 220, 54, river_point, (water,))
     river["width_m"] = RIVER_WIDTH
@@ -326,7 +329,7 @@ def build_water():
 
         surface(f"Whitewater foam {patch+1:02}", 14, 1,
                 lambda u, v: fragment(u, 1-v*.99), (foam,))
-    return fall
+    return river, fall
 
 
 def animate_waterfall(material):
@@ -505,12 +508,18 @@ def main():
     gravel = material("Shore and river gravel", (.11, .104, .079), .84, 6.9,
                       (.31, .28, .222))
     riverbed = build_terrain(soil, path, rock, dark, gravel)
-    fall = build_water()
+    river, fall = build_water()
     dress(riverbed)
+
+    def bed_surface(x, y):
+        return riverbed((x+41)/82, 1+(y-bank(x))/(river_width(x)+16))[2]
+
+    river_plants = populate_river_plants(bed_surface, bank, river_width, FALL_X, RIVER_SURFACE_Z)
     if output.glb:
         bpy.ops.export_scene.gltf(filepath=str(output.output_dir/"fern-falls.glb"),
                                   export_format="GLB", export_extras=True, export_tangents=True,
                                   export_animations=False, export_vertex_color="ACTIVE")
+    add_underwater_volume(river, bed_surface)
     animate_waterfall(fall)
     mist()
     bpy.ops.object.light_add(type="SUN", location=(-12, -16, 21))
@@ -526,6 +535,10 @@ def main():
     scene.camera = setup_camera("Riverbank overview", (15, -22, 8.0), (-5.6, 5.8, 4.1), 30)
     setup_camera("Trail overview", (2.7, -9.5, 17.8), (-16, 7, 4.7), 28)
     setup_camera("Cave approach", (7.6, 3.47, 3.24), (1.2, 7.6, 2.72), 26)
+    pondweed = min((plant for plant in river_plants.objects if plant.name.startswith("Willow pondweed")),
+                   key=lambda plant: abs(plant.location.x-11)+max(0, plant.location.y+6)*3)
+    target = pondweed.location + Vector((0, 0, .27))
+    setup_camera("Underwater near the gravel bank", target+Vector((.65, 1.05, .23)), target, 26)
     scene.render.engine = "CYCLES"
     scene.cycles.samples = 24
     scene.cycles.use_denoising = False
