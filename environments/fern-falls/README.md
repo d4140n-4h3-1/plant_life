@@ -71,3 +71,30 @@ terrain edges as drains. It adds one static mesh per terrain surface and
 skips fill levels with less than 2.5 cm of retained depth.
 The pool geometry exports to GLB. The `Waterfall lip pools` camera shows the
 wide lip pool and nearby rain-fed rock hollows.
+
+## Waterfall lip and collision preview
+
+The thick waterfall mesh begins 0.9 m upstream and rolls over the lip
+continuously. Its first edge meets the upper river on level water. Blender
+bakes individual spray paths under gravity, sweeping drops against the bluff,
+riverbed, ledge, nearby rocks, and lower river surface. Contacts deflect the
+drops and remove energy. The saved keyframes play without a live solver.
+Regenerate after changing colliders to update the spray cache. The GLB contains
+the connected water geometry. The collision bake is part of the Blender scene.
+
+## Bed-following shoreline
+
+The lower river surface is cut against the triangulated riverbed at the water
+level. Its shoreline follows gravel bars and submerged ground. Only wet
+terrain connected to the main channel receives the river surface. The GLB
+exports a `_WATER_DEPTH` field in meters for depth tint and current falloff.
+The cut runs at build time. Regenerate after editing the bed or water level.
+
+The upper river samples the plateau bed crosswise at each row. It finds the
+first exposed bank on each side and uses measured depth for tint and current.
+The last 0.55 m feathers into the fixed waterfall throat. The thick waterfall
+approach shares the same shore samples as the upper river.
+
+The upper bed has a rounded U-shaped cross-section. The waterfall stays level
+across the lip and opens into a U-shaped curtain as its center travels farther
+toward the river. The foam and preview spray follow that bowed landing line.

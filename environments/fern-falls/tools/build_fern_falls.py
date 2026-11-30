@@ -1,5 +1,6 @@
 """Generate the Fern Falls terrain, walkable cave and river in meters."""
 import argparse
+from functools import lru_cache
 from math import cos, exp, pi, sin, sqrt
 from pathlib import Path
 from random import Random
@@ -7,6 +8,7 @@ import sys
 
 import bpy
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 ENVIRONMENT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ENVIRONMENT.parent / "granite-woodland" / "tools"))
@@ -14,15 +16,18 @@ from build_granite_woodland import load_mesh
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cliff_textures import STRATA_BEDS, add_cliff_texture, bed_height, project_cliff_uv
 from river_plants import populate_river_plants
+from river_shore import add_river_surface, section_shores
 from cliff_vines import add_cliff_vines
 from underwater import add_underwater_volume
 from terrain_pools import add_terrain_pools
+from water_motion import bake_collision_spray
 
 RIVER_WIDTH = 15.0
 RIVER_SURFACE_Z = .012
 GRAVITY = 9.81
 RIVER_DEPTH = 4.2
 FALL_WIDTH = 3.8
+CURTAIN_BOW_M = .58
 UPPER_REACH_LENGTH = 28.0
 UPPER_REACH_WIDTH = 11.5
 UPPER_REACH_DEPTH = 3.4
@@ -131,6 +136,19 @@ def upper_reach(distance):
     return center, width, depth, level
 
 
+def upper_depth_fraction(across):
+    """A parabolic trough with a rounded center and gradually rising banks."""
+    return 1-across**2
+
+
+def upper_bed_profile(distance):
+    center, width, depth, level = upper_reach(distance)
+    erosion = clamp(distance/1.6)
+    left = center-width*.5 + erosion*(.28*sin(distance*1.25) + .20*sin(distance*2.9))
+    right = center+width*.5 + erosion*(.38*sin(distance*.89+.7) + .21*cos(distance*2.3))
+    return center, left, right, depth, level
+
+
 # Along-cliff positions, half widths, center heights, and depth offsets.
 # Negative offsets project toward the river. Positive offsets cut back into the bluff.
 BLUFF_FORMATIONS = ((-25.6, 4.5, .50, -.85), (-17.1, 5.4, .59, -1.40),
@@ -154,8 +172,10 @@ def bluff_offset(x, height):
 def terrain_point(u, v):
     x = -39 + 78*u
     distance = UPPER_REACH_LENGTH*v
-    center, width, depth, level = upper_reach(distance)
-    across = abs(x-center)/(width*.5)
+    center, left, right, depth, level = upper_bed_profile(distance)
+    bank_width = center-left if x < center else right-center
+    across = abs(x-center)/bank_width
+    width = right-left
     # Move the terrain rim with the bluff and feather that shift into the plateau.
     shore_clearance = clamp((across-1)*width/.9)
     rim = bluff_offset(x, 1)*clamp(1-distance/2.5)**2 * shore_clearance
@@ -165,11 +185,13 @@ def terrain_point(u, v):
     lip = exp(-(distance/1.4)**2)
     dry_ground = plateau(x) + hills*trail*(1-lip)
     if across <= 1:
-        bed = level - depth*(1-across**4)
+        bed = level - depth*upper_depth_fraction(across)
         return x, y, bed
-    blend = clamp((across-1)*width/.9)
+    from_shore = (across-1)*bank_width
+    blend = clamp(from_shore/.45)
     berm = .24*blend*(1-blend)
-    ground = level*(1-blend) + dry_ground*blend + berm
+    shoulder = max(0, level+.24-dry_ground)*clamp((1.65-from_shore)/1.05)
+    ground = level*(1-blend) + (dry_ground+shoulder)*blend + berm
     # Eroded pockets sit outside the active channel and retain water behind their rims.
     for pocket_x, pocket_distance, radius_x, radius_y in ((2.75, 1.45, .82, .72),
                                                            (-4.8, 1.65, .73, .72),
@@ -180,8 +202,8 @@ def terrain_point(u, v):
 
 
 def near_upper_water(x, y, buffer):
-    center, width, _, _ = upper_reach(y-bank(x))
-    return abs(x-center) < width*.5+buffer
+    _, left, right, _, _ = upper_bed_profile(y-bank(x))
+    return left-buffer < x < right+buffer
 
 
 def cliff_relief(x, z, phase):
@@ -224,6 +246,10 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
             t = clamp(-across/width)
             z = -RIVER_DEPTH * sin(pi*t)**1.44
             z -= .65*exp(-((x-FALL_X)/3.4)**2-((across+3.6)/2.4)**2)
+        shore_offset = across+width
+        for bar_x, length, height in ((-20, 4.8, .68), (8.5, 5.2, 1.04), (24, 3.65, .72)):
+            cross = shore_offset-.61-.12*(x-bar_x)
+            z += height*exp(-((x-bar_x)/length)**2-(cross/1.25)**2)
         return x, bank(x)+across, z
 
     bed = surface("Deep riverbed and gradual gravel entry", 220, 116, riverbed, (gravel,))
@@ -306,7 +332,7 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
     return riverbed, bed, plateau_mesh, cliffs
 
 
-def build_water(seed):
+def build_water(seed, bed, plateau_mesh):
     water = material("Deep teal water", (.018, .075, .076), .18, 3.8,
                      (.05, .165, .16), (.70, 2.5, 1))
     shader = water.node_tree.nodes.get("Principled BSDF")
@@ -317,23 +343,22 @@ def build_water(seed):
     tint_node.layer_name = "Water depth tint"
     water.node_tree.links.new(tint_node.outputs["Color"], shader.inputs["Base Color"])
 
-    def river_point(u, v):
-        x = -41+82*u
-        return x, bank(x)-river_width(x)*(1-v), RIVER_SURFACE_Z
+    def central_channel(x, y):
+        return .30 < (bank(x)-y)/river_width(x) < .70
 
-    river = surface("Fern River", 220, 54, river_point, (water,))
+    river, depths = add_river_surface(bed, RIVER_SURFACE_Z, central_channel, water)
     river["width_m"] = RIVER_WIDTH
     river["width_range_m"] = [RIVER_WIDTH-1.56, RIVER_WIDTH+1.56]
+    river.data.attributes.new(name="_FLOW_SPEED", type="FLOAT", domain="POINT")
     tint = river.data.color_attributes.new(name="Water depth tint", type="FLOAT_COLOR", domain="POINT")
-    downstream_flow = river.data.attributes.new(name="_FLOW_SPEED", type="FLOAT", domain="POINT")
-    for vertex, sample, flow in zip(river.data.vertices, tint.data, downstream_flow.data):
+    downstream_flow = river.data.attributes["_FLOW_SPEED"]
+    for vertex, depth, sample, flow in zip(river.data.vertices, depths, tint.data, downstream_flow.data):
         x, y, _ = vertex.co
         across = clamp((bank(x)-y)/river_width(x))
-        depth = RIVER_DEPTH*sin(pi*across)**1.44
         shallow = (1-clamp(depth/1.35))**1.6
         variation = .004*sin(1.3*y+.41*x)
         impact = exp(-((x-FALL_X-2)/5)**2-((across-.25)/.16)**2)
-        flow.value = (.92+.70*impact)*sin(pi*across)**.65
+        flow.value = (.92+.70*impact)*sin(pi*across)**.65*clamp(depth/.42)
         sample.color = (.018+.10*shallow+variation, .075+.07*shallow+variation,
                         .076+.024*shallow+variation, 1)
     river.data.color_attributes.active_color = tint
@@ -347,19 +372,57 @@ def build_water(seed):
     colors.layer_name = "Water aeration"
     fall.node_tree.links.new(colors.outputs["Color"], shader.inputs["Base Color"])
 
-    # Match the curtain's lip vertex-for-vertex and feed it from the upstream boundary.
-    columns, rows = 96, 80
+    # Carry the thick falling sheet upstream so its join sits on level water.
+    columns, falling_rows, approach_rows = 96, 80, 12
+    rows = falling_rows + approach_rows
     upper_rows = 140
+    join_distance = .90
+
+    plateau_data = plateau_mesh.data
+    plateau_data.calc_loop_triangles()
+    plateau_bvh = BVHTree.FromPolygons([vertex.co for vertex in plateau_data.vertices],
+                                      [tuple(face.vertices) for face in plateau_data.loop_triangles],
+                                      all_triangles=True)
+
+    def sample_upper_bed(x, distance, level):
+        # Probe slightly inside the last row so the ray stays within the terrain mesh.
+        y = bank(x)+min(distance, UPPER_REACH_LENGTH-.006)
+        hit = plateau_bvh.ray_cast((x, y, level+4), (0, 0, -1))[0]
+        return hit.z if hit is not None else None
+
+    @lru_cache(maxsize=None)
+    def upper_section(distance):
+        center, nominal_width, depth, level = upper_reach(distance)
+        left = center-nominal_width*.5
+        right = center+nominal_width*.5
+        if distance > 0:
+            bed_left, bed_right = section_shores(
+                lambda x: sample_upper_bed(x, distance, level), center, nominal_width, level)
+            weight = clamp(distance/.55)
+            left += (bed_left-left)*weight
+            right += (bed_right-right)*weight
+        return left, right, depth, level
+
+    def approach(u, distance):
+        left, right, _, level = upper_section(round(distance, 8))
+        x = left+(right-left)*u
+        return x, bank(x)+distance, level
+
+    def depth_at(x, distance, level):
+        sample = sample_upper_bed(x, distance, level)
+        return max(0, level-sample) if sample is not None else 0
+
+    def upper_water_tint(depth):
+        shallow = (1-clamp(depth/1.2))**1.5
+        return (.018+.093*shallow, .075+.063*shallow, .076+.020*shallow)
 
     def feeder(u, v):
-        distance = UPPER_REACH_LENGTH*v
-        center, width, _, level = upper_reach(distance)
-        x = center + (u-.5)*width
-        return x, bank(x)+distance, level
+        return approach(u, join_distance+(UPPER_REACH_LENGTH-join_distance)*v)
 
     feeder_water = water.copy()
     feeder_shader = feeder_water.node_tree.nodes.get("Principled BSDF")
-    feeder_water.node_tree.links.remove(feeder_shader.inputs["Base Color"].links[0])
+    upstream_tint = feeder_shader.inputs["Base Color"].links[0].from_node
+    upstream_tint.layer_name = "Upper water depth tint"
     upstream = surface("Fern Upper River", columns, upper_rows, feeder, (feeder_water,))
     upstream["nominal_width_m"] = UPPER_REACH_WIDTH
     upstream["nominal_depth_m"] = UPPER_REACH_DEPTH
@@ -369,22 +432,40 @@ def build_water(seed):
     rng = Random(seed ^ 427)
     landing_y = bank(FALL_X) - 3.65
     _, _, _, lip_level = upper_reach(0)
-    launch_speed = (bank(FALL_X)-landing_y)/sqrt(2*(lip_level-.026)/GRAVITY)
-    # Depth and speed share the quartic profile. Its squared mean is 32/45.
-    discharge_factor = 32/45
+    fall_time = sqrt(2*(lip_level-.026)/GRAVITY)
+
+    def curtain_bow(u):
+        return CURTAIN_BOW_M*upper_depth_fraction(2*u-1)
+
+    launch_speed = (bank(FALL_X)-landing_y+curtain_bow(.5))/fall_time
+    # Depth and speed both use the parabolic profile, whose squared mean is 8/15.
+    discharge_factor = 8/15
     discharge = launch_speed*discharge_factor*FALL_WIDTH*THROAT_DEPTH
-    current = upstream.data.attributes.new(name="_FLOW_SPEED", type="FLOAT", domain="POINT")
+    upstream.data.attributes.new(name="_FLOW_SPEED", type="FLOAT", domain="POINT")
+    upstream.data.attributes.new(name="_WATER_DEPTH", type="FLOAT", domain="POINT")
+    upper_colors = upstream.data.color_attributes.new(name="Upper water depth tint", type="FLOAT_COLOR",
+                                                      domain="POINT")
+    current = upstream.data.attributes["_FLOW_SPEED"]
+    depth_field = upstream.data.attributes["_WATER_DEPTH"]
     for index, sample in enumerate(current.data):
         column, row = index % (columns+1), index // (columns+1)
-        _, width, depth, _ = upper_reach(UPPER_REACH_LENGTH*row/upper_rows)
+        distance = join_distance+(UPPER_REACH_LENGTH-join_distance)*row/upper_rows
+        left, right, depth, level = upper_section(round(distance, 8))
         across = abs(2*column/columns-1)
-        sample.value = discharge/(discharge_factor*width*depth)*(1-across**4)
+        local_depth = depth_at(upstream.data.vertices[index].co.x, distance, level)
+        depth_field.data[index].value = local_depth
+        upper_colors.data[index].color = (*upper_water_tint(local_depth), 1)
+        sample.value = discharge/(discharge_factor*(right-left)*depth)*upper_depth_fraction(across)*clamp(local_depth/.42)
+    upstream.data.color_attributes.active_color = upper_colors
     upstream["flow_speed_units"] = "m/s"
     upstream["discharge_m3_s"] = discharge
     river["receives_from"] = "Waterfall curtain"
 
     def curtain(u, v):
-        t = 1-v
+        row = v*rows
+        if row >= falling_rows:
+            return approach(u, join_distance*(row-falling_rows)/approach_rows)
+        t = 1-row/falling_rows
         swell = sin(pi*t)
         edge = abs(2*u-1)**5
         cross = (u-.5) * FALL_WIDTH * (1-.045*swell+.035*t)
@@ -394,15 +475,16 @@ def build_water(seed):
         ridge = .049*sin(43*u+7*t+2*sin(6*t+9*u))
         ridge += .025*sin(107*u-15*t+3*sin(19*u+t*4)) + .105*sin(16*u+8*t)
         lip_z = lip_level
-        fall_time = sqrt(2*(lip_z-.026)/GRAVITY)
         elapsed = fall_time*t
-        lateral_speed = (bank(x)-landing_y)/fall_time
+        lateral_speed = (bank(x)-landing_y+curtain_bow(u))/fall_time
         y = bank(x) - lateral_speed*elapsed + ridge*t
         z = lip_z - .5*GRAVITY*elapsed**2
         return x, y, z
 
     waterfall = surface("Waterfall curtain", columns, rows, curtain, (fall,))
     waterfall["lip_width_m"] = FALL_WIDTH
+    waterfall["curtain_bow_m"] = CURTAIN_BOW_M
+    waterfall["upstream_approach_m"] = join_distance
     waterfall["gravity_m_s2"] = GRAVITY
     waterfall["receives_from"] = upstream.name
     waterfall["flows_into"] = river.name
@@ -410,11 +492,19 @@ def build_water(seed):
     thickness = waterfall.vertex_groups.new(name="Water thickness")
     for index, sample in enumerate(tint.data):
         u = (index % (columns+1))/columns
-        t = 1-(index // (columns+1))/rows
+        row = index // (columns+1)
+        t = max(0.0, 1-row/falling_rows)
+        approach_blend = clamp((row-falling_rows)/approach_rows)
         surge = .16*sin(22*u+7*t) + .12*cos(54*u-3*t+sin(11*t))
         surge += .07*sin(107*u+16*t)
         air = clamp(.23 + .59*t + surge*(.35+.65*t) + .16*t**5)
-        sample.color = (.16+.82*air, .29+.69*air, .32+.66*air, 1)
+        whitewater = (.16+.82*air, .29+.69*air, .32+.66*air)
+        if approach_blend > 0:
+            point = waterfall.data.vertices[index].co
+            depth = depth_at(point.x, approach_blend*join_distance, point.z)
+            clearwater = upper_water_tint(depth)
+            whitewater = tuple(a+(b-a)*approach_blend for a,b in zip(whitewater, clearwater))
+        sample.color = (*whitewater, 1)
         thickness.add([index], clamp(.15+.85*t + .18*sin(16*u+7*t)*t), "REPLACE")
     waterfall.data.color_attributes.active_color = tint
     solid = waterfall.modifiers.new("Water sheet thickness", "SOLIDIFY")
@@ -428,8 +518,9 @@ def build_water(seed):
     foam = material("Scattered whitewater", (.72, .83, .80), .38)
     for patch in range(91):
         downstream = rng.random()**2
-        x = FALL_X + rng.uniform(-1.85, 1.85) + 6.3*downstream
-        y = landing_y + rng.uniform(-1, 1)*(.48+.90*downstream) - .19*sin(downstream*pi)
+        across = rng.uniform(-1.85, 1.85)
+        x = FALL_X + across + 6.3*downstream
+        y = landing_y-curtain_bow(.5+across/FALL_WIDTH) + rng.uniform(-1, 1)*(.48+.90*downstream) - .19*sin(downstream*pi)
         length = rng.uniform(.065, .56)*(1+.35*downstream)
         width = rng.uniform(.019, .16)*(1-.55*downstream)
         phase = rng.uniform(0, 2*pi)
@@ -443,7 +534,13 @@ def build_water(seed):
 
         surface(f"Whitewater foam {patch+1:02}", 14, 1,
                 lambda u, v: fragment(u, 1-v*.99), (foam,))
-    return river, fall
+    spray_sources = []
+    for column in range(3, columns-2):
+        u = column/columns
+        point = approach(u, 0)
+        speed = (point[1]-landing_y+curtain_bow(u))/fall_time
+        spray_sources.append((point, speed))
+    return river, fall, spray_sources
 
 
 def animate_waterfall(material):
@@ -493,39 +590,8 @@ def animate_waterfall(material):
         links.new(variation.outputs["Result"], shader.inputs[name])
 
 
-def impact_droplets(seed):
-    """Loop a small set of ballistic droplets in the Blender preview."""
-    rng = Random(seed ^ 3841)
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=1)
-    source = bpy.context.object
-    mesh = source.data
-    mesh.name = "Water spray droplet"
-    mesh.materials.append(material("Sunlit spray droplets", (.76, .88, .88), .16))
-    bpy.data.objects.remove(source, do_unlink=True)
-    group = bpy.data.collections.new("Dynamic impact droplets")
-    bpy.context.scene.collection.children.link(group)
-    fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
-    for _ in range(150):
-        x = FALL_X + rng.uniform(-1.87, 1.87)
-        y = bank(FALL_X)-3.65 + rng.uniform(-.35, .24)
-        vx, vy, vz = rng.uniform(-.9, 2), rng.uniform(-1.8, .52), rng.uniform(.9, 3.75)
-        interval = 2*vz/GRAVITY
-        offset = rng.uniform(0, interval)
-        t = f"((frame/{fps:.6f}+{offset:.6f})%{interval:.6f})"
-        drop = bpy.data.objects.new("Impact droplet", mesh)
-        group.objects.link(drop)
-        radius = rng.uniform(.008, .028)
-        drop.scale = (radius, radius, radius*rng.uniform(.95, 1.6))
-        for axis, expression in enumerate((
-            f"{x:.6f}+{vx:.6f}*{t}",
-            f"{y:.6f}+{vy:.6f}*{t}",
-            f".025+{vz:.6f}*{t}-{GRAVITY/2}*{t}**2",
-        )):
-            drop.driver_add("location", axis).driver.expression = expression
-
-
 def mist():
-    bpy.ops.mesh.primitive_cube_add(size=2, location=(FALL_X+.33, bank(FALL_X)-3.9, 1.14))
+    bpy.ops.mesh.primitive_cube_add(size=2, location=(FALL_X+.33, bank(FALL_X)-4.18, 1.14))
     plume = bpy.context.object
     plume.name = "Waterfall mist"
     plume.scale = (4.5, 2.65, 1.52)
@@ -666,7 +732,7 @@ def build(output_dir, *, seed=0, glb=False, render=False):
     gravel = material("Shore and river gravel", (.11, .104, .079), .84, 6.9,
                       (.31, .28, .222))
     riverbed, bed, plateau_mesh, cliffs = build_terrain(soil, path, rock, dark, gravel, seed)
-    river, fall = build_water(seed)
+    river, fall, spray_sources = build_water(seed, bed, plateau_mesh)
     pooled_water = material("Still pooled water", (.23, .35, .30), .12)
     pool_shader = pooled_water.node_tree.nodes.get("Principled BSDF")
     pool_shader.inputs["Transmission Weight"].default_value = .84
@@ -691,7 +757,12 @@ def build(output_dir, *, seed=0, glb=False, render=False):
     add_underwater_volume(river, bed_surface)
     animate_waterfall(fall)
     mist()
-    impact_droplets(seed)
+    solid_water_colliders = [*cliffs, plateau_mesh, bed, bpy.data.objects["Walkable ledge to cave"]]
+    solid_water_colliders.extend(obj for obj in scene.objects
+                                 if obj.name.startswith(("Fallen cliff slab", "Waterworn cobble"))
+                                 and abs(obj.location.x-FALL_X) < 5)
+    droplet_material = material("Sunlit spray droplets", (.76, .88, .88), .16)
+    bake_collision_spray(spray_sources, river, solid_water_colliders, GRAVITY, droplet_material, seed)
     bpy.ops.object.light_add(type="SUN", location=(-12, -16, 21))
     sun = bpy.context.object
     sun.data.energy = 2.7
@@ -709,6 +780,7 @@ def build(output_dir, *, seed=0, glb=False, render=False):
     setup_camera("Cliff at player height", (eye_x, eye_y, eye_ground+1.70),
                  (-.8, bank(0), 4.8), 28)
     setup_camera("Cliff and cave from the river", (10, -16.4, 5.4), (-1.0, 4.7, 4.55), 39)
+    setup_camera("Fern River gravel shoreline", (13.2, -19.1, 9.8), (6.5, -7.5, 1.2), 29)
     setup_camera("Waterfall lip pools", (7.0, 1.0, 14.8), (-.65, 7.3, 8.3), 30)
     setup_camera("Connected rivers overview", (22, -21, 33), (-.5, 12, 4.6), 32)
     setup_camera("Trail overview", (2.7, -9.5, 17.8), (-16, 7, 4.7), 28)
