@@ -594,6 +594,7 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     upstream.data.attributes.new(name="_WATER_DEPTH", type="FLOAT", domain="POINT")
     if not river_drop:
         upstream.data.attributes.new(name="_WATER_AERATION", type="FLOAT", domain="POINT")
+        upstream.data.attributes.new(name="_WATER_CREST", type="FLOAT", domain="POINT")
     upper_colors = upstream.data.color_attributes.new(name="Upper water depth tint", type="FLOAT_COLOR",
                                                       domain="POINT")
     current = upstream.data.attributes["_FLOW_SPEED"]
@@ -663,10 +664,12 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     waterfall["flows_into"] = river.name
     waterfall.data.attributes.new(name="_WATER_DEPTH", type="FLOAT", domain="POINT")
     waterfall.data.attributes.new(name="_WATER_AERATION", type="FLOAT", domain="POINT")
+    waterfall.data.attributes.new(name="_WATER_CREST", type="FLOAT", domain="POINT")
     tint = waterfall.data.color_attributes.new(name="Upper water depth tint", type="FLOAT_COLOR",
                                                domain="POINT")
     curtain_depth = waterfall.data.attributes["_WATER_DEPTH"]
     curtain_aeration = waterfall.data.attributes["_WATER_AERATION"]
+    curtain_crest = waterfall.data.attributes["_WATER_CREST"]
     thickness_weights = []
     for index, sample in enumerate(tint.data):
         u = (index % (columns+1))/columns
@@ -686,6 +689,8 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         fraction = clamp(t/.47)
         opacity = fraction*fraction*(3-2*fraction)
         curtain_aeration.data[index].value = opacity
+        crest = clamp((1-approach_blend)*1.7)*(1-clamp(t/.40))
+        curtain_crest.data[index].value = crest*crest*(3-2*crest)
         clearwater = upper_water_tint(depth)
         sample.color = (*(a+(b-a)*opacity for a,b in zip(clearwater, whitewater)), 1)
         # The back surface gradually rises into the river at the level join.
@@ -759,6 +764,20 @@ def animate_waterfall(material):
     shader = nodes.get("Principled BSDF")
     color = shader.inputs["Base Color"].links[0].from_socket
     river_ripples = shader.inputs["Normal"].links[0].from_socket
+    river_bump = river_ripples.node
+    original_strength = river_bump.inputs["Strength"].links[0].from_socket
+    crest = nodes.new("ShaderNodeAttribute")
+    crest.attribute_name = "_WATER_CREST"
+    smooth_water = nodes.new("ShaderNodeMath")
+    smooth_water.operation = "MULTIPLY_ADD"
+    smooth_water.inputs[1].default_value = -.56
+    smooth_water.inputs[2].default_value = 1
+    links.new(crest.outputs["Fac"], smooth_water.inputs[0])
+    crest_ripples = nodes.new("ShaderNodeMath")
+    crest_ripples.operation = "MULTIPLY"
+    links.new(original_strength, crest_ripples.inputs[0])
+    links.new(smooth_water.outputs[0], crest_ripples.inputs[1])
+    links.new(crest_ripples.outputs[0], river_bump.inputs["Strength"])
     aeration_mask = nodes.new("ShaderNodeAttribute")
     aeration_mask.attribute_name = "_WATER_AERATION"
     geometry = nodes.new("ShaderNodeNewGeometry")
@@ -901,7 +920,7 @@ def dress(riverbed, seed):
             if abs(x) < 4.3:
                 continue
         size = rng.uniform(.22, 1.55)
-        instance("Waterworn cobble", stone, x, y, z, (size*1.2, size, size*.65))
+        instance("Waterworn cobble", stone, x, y, z-.061*size, (size*1.2, size, size*.65))
 
     talus = Random(seed ^ 1307)
     for center_x in (-28, -19, -11, 7.2, 12.4, 18.7, 27.6, 35):
@@ -957,7 +976,7 @@ def dress(riverbed, seed):
             instance("Impact boulder", impact_rock, x, y, z-bottom*stretch-.035,
                      (size, size*.78, stretch))
         else:
-            instance("Shore gravel slab", slab, x, y, z, (size, size*.78, size*.84))
+            instance("Shore gravel slab", slab, x, y, z-.09*size, (size, size*.78, size*.84))
 
 
 def setup_camera(name, location, target, lens):
@@ -1056,6 +1075,7 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
     setup_camera("Waterfall lip pools", (7.0, 1.0, 14.8), (-.65, 7.3, 8.3), 30)
     setup_camera("Connected rivers overview", (22, -21, 33), (-.5, 12, 4.6), 32)
     setup_camera("Trail overview", (2.7, -9.5, 17.8), (-16, 7, 4.7), 28)
+    setup_camera("Sky reflection at the falls", (-4.7, -8.5, 2.15), (-1.6, 3, 6.2), 35)
     setup_camera("Through the falls from the river", (-5.35, -13.2, 4.45), (-1.2, 5.4, 3.3), 40)
     setup_camera("From behind the falls", (-1.14, bank(-1.14)+2.1, 2.93), (-1.55, -.3, 3.0), 24)
     setup_camera("Cave approach", (7.6, 3.47, 3.24), (1.2, 7.6, 2.72), 26)

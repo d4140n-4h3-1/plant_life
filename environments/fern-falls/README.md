@@ -143,3 +143,13 @@ Foam fragments carry a fading coverage mask in the GLB.
 The `Fractured cliff close-up` camera shows how dipping faults interrupt the
 cliff beds. The rock geometry and baked texture maps use the same fault
 positions. Mineral stains and lichen vary the rock between the soil seams.
+
+The styled waterfall's clear crest has less ripple distortion and a smoother
+surface, so it can reflect the actual scene sky at grazing angles. The
+`Sky reflection at the falls` camera shows that view in Blender. The GLB
+exports the `_WATER_CREST` mask. Its appearance in-game depends on the
+renderer lighting and reflections.
+
+Cliff soil seams feather into the rock through mineral dust and exposed stone
+chips. An uneven sediment apron blends the foot of the cliff into the cave
+approach. Loose shore rocks sit partially embedded in the gravel.

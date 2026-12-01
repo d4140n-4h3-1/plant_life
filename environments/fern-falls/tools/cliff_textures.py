@@ -55,13 +55,24 @@ def texture_maps(seed, waterfall_x=None):
     grit = noise(x*12, z*13)
     flecks = noise(x*31, z*39)
     erosion = noise(x*.36, z*.94)
-    eroded_height = z + .24*(mottling-.5)
+    shoulder_grit = noise(x*3.6,z*5.3)
+    eroded_height = z + .24*(mottling-.5) + .076*(shoulder_grit-.5)
     soil = np.zeros_like(mottling)
     exposed = np.clip((erosion-.25)/.44, 0, 1)
     for elevation, thickness in STRATA_BEDS:
         seam = abs(eroded_height - bed_height(x, elevation))
-        band = np.clip((thickness*(.20+1.12*mottling)-seam)/.11, 0, 1) * exposed
-        soil = np.maximum(soil, band)
+        radius = thickness*(.28+1.02*mottling)
+        band = np.clip((radius+.15-seam)/.30, 0, 1)
+        band = band*band*(3-2*band)
+        soil = np.maximum(soil, band*exposed)
+
+    # Weathered fines collect at the foot of the wall and thin away unevenly.
+    talus_height = 1.58+.42*(2*erosion-1) + .22*(2*mottling-1)
+    apron = np.exp(-((z-talus_height)/(.48+.40*erosion))**2)
+    soil = np.maximum(soil, apron*(.24+.47*erosion))
+    blend_margin = 4*soil*(1-soil)
+    chips = blend_margin*np.clip((shoulder_grit-.58)/.35, 0, 1)*(.56+.44*grit)
+    soil *= 1-.51*chips
 
     rock_field = noise(x*.31 + .19*z, z*.73)
     cool_stone = blend((.23, .24, .22), (.55, .53, .48),
@@ -75,7 +86,11 @@ def texture_maps(seed, waterfall_x=None):
         fracture = np.maximum(fracture, np.clip(1-abs(x-fault_x)/.14, 0, 1))
     fracture *= .4+.6*erosion
     bedding = .5+.5*np.sin((z - bed_height(x, 0))*24)
-    color = blend(cool_stone, dirt, soil) * (1-.27*cracks[..., None]-.24*fracture[..., None])
+    # Mineral fines tint the exposed stone next to the seams and apron.
+    shared_dust = blend(dirt, cool_stone, .33+.26*shoulder_grit)
+    weathered_stone = blend(cool_stone, shared_dust, .56*blend_margin)
+    color = blend(weathered_stone, dirt, soil)
+    color *= 1-.27*cracks[..., None]-.24*fracture[..., None]
     color *= (.95+.05*bedding)[..., None]
     moss_field = noise(x*.68, z*1.8)
     damp_base = np.exp(-((z-.34)/1.62)**2)
@@ -91,11 +106,11 @@ def texture_maps(seed, waterfall_x=None):
         wet = damp_base
     color *= (1-.34*wet*(.55+.45*mottling))[..., None]
     relief = .022*mottling + .010*grit + .003*flecks - .034*soil - .015*cracks
-    relief += .006*bedding*(1-soil) - .029*fracture + .006*lichen
+    relief += .006*bedding*(1-soil) - .029*fracture + .006*lichen + .019*chips
     dz, dx = np.gradient(relief, HEIGHT_M/height, WIDTH_M/width)
     normals = np.stack((-dx, -dz, np.ones_like(dx)), axis=-1)
     normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
-    roughness = (.71 + .19*soil + .07*grit - .26*wet + .08*moss).clip(0, 1)
+    roughness = (.71 + .19*soil + .07*grit - .26*wet + .08*moss + .038*blend_margin).clip(0, 1)
     orm = np.stack((np.ones_like(roughness), roughness, np.zeros_like(roughness)), axis=-1)
     return (("cliff-dirt-rock-color", color, "sRGB"),
             ("cliff-dirt-rock-normal", normals*.5+.5, "Non-Color"),
