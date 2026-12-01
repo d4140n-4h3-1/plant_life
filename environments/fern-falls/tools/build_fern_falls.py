@@ -37,18 +37,29 @@ UPPER_REACH_WIDTH = 11.5
 UPPER_REACH_DEPTH = 3.4
 THROAT_DEPTH = 1.8
 FALL_X = -1.55
-PLATEAU_X_STATIONS = tuple(sorted(
-    [-39+78*i/240 for i in range(241)] +
-    [-39+78*(i+.5)/240 for i in range(240) if -8 < -39+78*(i+.5)/240 < 8]
-))
+CAVE_FLOOR = 1.55
+CAVE_HALF_WIDTH = 3.75
+CLIFF_ROWS = 54
+JAMB_ROWS = 11
+
+
+def plateau_x_stations():
+    stations = [-39+78*i/240 for i in range(241)]
+    stations.extend(-39+78*(i+.5)/240 for i in range(240)
+                    if -8 < -39+78*(i+.5)/240 < 8)
+    for i in range(57):
+        x = CAVE_HALF_WIDTH*cos(pi*i/56)
+        if all(abs(x-station) > 1e-5 for station in stations):
+            stations.append(x)
+    return tuple(sorted(stations))
+
+
+PLATEAU_X_STATIONS = plateau_x_stations()
 PLATEAU_Y_STATIONS = tuple(sorted(
     [i/106 for i in range(107)] + [(i+.5)/106 for i in range(27)]
 ))
 PLATEAU_COLUMNS = len(PLATEAU_X_STATIONS)-1
 PLATEAU_ROWS = len(PLATEAU_Y_STATIONS)-1
-
-CAVE_FLOOR = 1.55
-CAVE_HALF_WIDTH = 3.75
 
 
 def clamp(value):
@@ -324,15 +335,10 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
     for index, (left, right) in enumerate(((-39, -CAVE_HALF_WIDTH),
                                            (-CAVE_HALF_WIDTH, CAVE_HALF_WIDTH),
                                            (CAVE_HALF_WIDTH, 39))):
-        # Subdivide the existing rim rather than approximating its shape with a second grid.
-        stations = {left, right, *(float(point.x) for point in rim_points if left < point.x < right)}
-        if index == 1:
-            for i in range(1, 56):
-                x = CAVE_HALF_WIDTH*cos(pi*i/56)
-                if all(abs(x-station) > 1e-5 for station in stations):
-                    stations.add(x)
-        stations = sorted(stations)
+        # Each cliff crown segment corresponds to a plateau edge segment.
+        stations = [float(point.x) for point in rim_points if left <= point.x <= right]
         columns = len(stations)-1
+        rows = CLIFF_ROWS if index == 1 else CLIFF_ROWS+JAMB_ROWS
         if index == 1:
             cave_stations = stations
 
@@ -340,7 +346,15 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
             x = stations[round(u*columns)]
             low = arch(x) if index == 1 else CAVE_FLOOR
             _, rim_y, top = sample_rim(rim_points, x)
-            z = low + (top-low)*v
+            if index == 1:
+                z = low+(top-low)*v
+            else:
+                # The upper part of each side shares the same row heights as the arch.
+                split = min(CAVE_FLOOR+1.1, low+.86*(top-low))
+                row = round(v*rows)
+                z = (low+(split-low)*row/JAMB_ROWS if row <= JAMB_ROWS else
+                     split+(top-split)*(row-JAMB_ROWS)/CLIFF_ROWS)
+                v = (z-low)/(top-low) if top > low else v
             ledge = cliff_relief(x, z, fracture_phase)
             ledge *= clamp((top-z)*2.0) * clamp((z-low)*2.0)
             ledge *= clamp(abs(abs(x)-CAVE_HALF_WIDTH)*1.8)
@@ -353,7 +367,7 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
             face = max(face, -.28-1.6*clamp((z-CAVE_FLOOR-1.75)/1.35))
             return x, bank(x)+rim+face+ledge+recess, z
 
-        cliffs.append(surface(f"Stratified cliff {index+1}", columns, 54, cliff, (rock,)))
+        cliffs.append(surface(f"Stratified cliff {index+1}", columns, rows, cliff, (rock,)))
 
     def shelf(u, v):
         x = -39 + 78*u
@@ -403,6 +417,29 @@ def build_terrain(soil, path, rock, dark, gravel, seed):
         return x, y, CAVE_FLOOR + v*(ceiling-CAVE_FLOOR)
     surface("Cave back wall", len(cave_stations)-1, 12, back_wall, (dark,))
     return riverbed, bed, plateau_mesh, cliffs
+
+
+def weld_cliff_to_plateau(plateau, attachments):
+    """Share edge vertices while keeping the per-corner cliff UVs."""
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in (plateau, *attachments):
+        if obj != plateau:
+            color = obj.data.color_attributes.new(name="Damp bank tint", type="FLOAT_COLOR",
+                                                   domain="POINT")
+            for sample in color.data:
+                sample.color = (1, 1, 1, 1)
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = plateau
+    bpy.ops.object.join()
+    mesh = bmesh.new()
+    mesh.from_mesh(plateau.data)
+    boundary = [vertex for vertex in mesh.verts if vertex.is_boundary]
+    bmesh.ops.remove_doubles(mesh, verts=boundary, dist=.00002)
+    mesh.normal_update()
+    mesh.to_mesh(plateau.data)
+    mesh.free()
+    plateau.data.update()
+    plateau.data.color_attributes.active_color = plateau.data.color_attributes["Damp bank tint"]
 
 
 def build_water(seed, bed, plateau_mesh, river_drop=False):
@@ -1026,6 +1063,7 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
 
     river_plants = populate_river_plants(bed_surface, bank, river_width, FALL_X, RIVER_SURFACE_Z, seed)
     river["fern_falls_seed"] = str(seed)
+    weld_cliff_to_plateau(plateau_mesh, [*cliffs, bpy.data.objects["Cave vault"]])
     if glb:
         bpy.ops.export_scene.gltf(filepath=str(output_dir/"fern-falls.glb"),
                                   export_format="GLB", export_extras=True, export_tangents=True,
@@ -1035,7 +1073,7 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
     if fall is not None:
         animate_waterfall(fall)
         mist()
-    solid_water_colliders = [*cliffs, plateau_mesh, bed, bpy.data.objects["Walkable ledge to cave"]]
+    solid_water_colliders = [plateau_mesh, bed, bpy.data.objects["Walkable ledge to cave"]]
     solid_water_colliders.extend(obj for obj in scene.objects
                                  if obj.name.startswith(("Fallen cliff slab", "Waterworn cobble", "Impact boulder"))
                                  and abs(obj.location.x-FALL_X) < 5)

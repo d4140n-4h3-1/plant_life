@@ -153,3 +153,8 @@ renderer lighting and reflections.
 Cliff soil seams feather into the rock through mineral dust and exposed stone
 chips. An uneven sediment apron blends the foot of the cliff into the cave
 approach. Loose shore rocks sit partially embedded in the gravel.
+
+The generated plateau, cliff panels, and cave vault are welded into one mesh
+at their shared edges. The two surfaces still use their own materials, and the
+cliff keeps its projected texture UVs. The GLB exports this stitched terrain
+under `Plateau and uphill trail`.
