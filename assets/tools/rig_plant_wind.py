@@ -186,7 +186,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     paths = args.files or sorted(
         path for category in PROFILES for path in (root / category).glob("*/*.glb")
-        if not path.stem.endswith("-rigged")
+        if not path.stem.endswith(("-rigged", "-lod1", "-lod2"))
     )
     for path in paths:
         category = next((part for part in reversed(path.parts[:-1]) if part in PROFILES), None)

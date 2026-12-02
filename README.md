@@ -2,9 +2,28 @@
 
 A series of plant models.
 
+## Plant levels of detail
+
+Add `--lods` to any standalone plant builder to export two static distance
+meshes beside the ordinary GLB. The files use `-lod1.glb` and `-lod2.glb`
+suffixes, and `<plant>.lods.json` lists the filenames and triangle counts.
+All three levels use the same ground pivot and existing texture maps.
+
+```sh
+blender -b --python assets/conifers/pine/tools/build_pine.py -- \
+  --output-dir /tmp/pine-lods --no-renders --lods
+```
+
+The simplifier uses more aggressive geometry reduction at LOD2. It retains
+extra stem geometry and keeps foliage cutouts as whole cards to preserve the
+canopy and attachments, so triangle ratios vary by plant.
+Woodland grass cards use three, two, and one plane. The reduced GLBs are
+static, so an engine can switch meshes by projected size and reserve the
+full wind animation for nearby plants.
+
 ## Plant wind
 
-Every standalone plant GLB includes a 12-second `Wind` clip. Play it on repeat in a glTF player or engine that supports morph target animation. The plants rest in their original pose when the clip is idle. For repeated instances, start the clip at different offsets to vary their timing.
+Every full-detail standalone plant GLB includes a 12-second `Wind` clip. Play it on repeat in a glTF player or engine that supports morph target animation. The plants rest in their original pose when the clip is idle. For repeated instances, start the clip at different offsets to vary their timing.
 
 The clip uses a damped spring response to gusts, with a fixed downwind direction, anchored bases, and faster motion around the outer foliage. Branches, canes, fronds, flower stalks, and individual grass blades and seed stalks sway and rebound independently while following the motion at their attachment. The bake infers these attachments from the mesh geometry. Trees bend less than shrubs, ferns, grasses, and wildflowers. The wind is baked into the individual GLBs. The environment GLBs and Blender authoring files remain static.
 

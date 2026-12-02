@@ -1,4 +1,5 @@
 """Build low-growing, alpha-masked woodland grass clumps in Blender 4.3."""
+import argparse
 from math import cos, pi, sin
 from pathlib import Path
 from random import Random
@@ -12,6 +13,7 @@ sys.path.insert(0, str(ASSET.parents[1] / "conifers/pine/tools"))
 from build_pine import write_png
 sys.path.insert(0, str(ASSET.parents[1] / "tools"))
 from bake_plant_wind import bake
+from plant_lods import export_lods
 
 # Name, card width and height (m), blade count, half-width (pixels), seed, RGB.
 VARIANTS = (
@@ -99,11 +101,11 @@ def make_clump(name, width, height, material):
     return obj
 
 
-def build():
+def build(output_dir=ASSET, *, lods=False):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system = "METRIC"
-    textures = ASSET / "textures"
-    textures.mkdir(exist_ok=True)
+    textures = output_dir / "textures"
+    textures.mkdir(parents=True, exist_ok=True)
     objects = []
     for name, width, height, count, blade_width, seed, green in VARIANTS:
         texture = textures / f"{name}_basecolor.png"
@@ -112,16 +114,22 @@ def build():
         bpy.ops.object.select_all(action="DESELECT")
         obj.select_set(True)
         bpy.context.view_layer.objects.active = obj
-        output = ASSET / f"{name}.glb"
+        output = output_dir / f"{name}.glb"
         bpy.ops.export_scene.gltf(filepath=str(output), use_selection=True,
                                   export_format="GLB", export_tangents=True)
         bake(output, "grasses", whole_mesh=True)
+        if lods:
+            export_lods(obj, output, grass_cards=True)
         objects.append(obj)
     for column, obj in enumerate(objects):
         obj.location.x = (column - 1)*.95
     bpy.context.preferences.filepaths.save_version = 0
-    bpy.ops.wm.save_as_mainfile(filepath=str(ASSET / "woodland-grass-cards.blend"))
+    bpy.ops.wm.save_as_mainfile(filepath=str(output_dir / "woodland-grass-cards.blend"))
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=ASSET)
+    parser.add_argument("--lods", action="store_true", help="Export two reduced card clumps.")
+    args = parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
+    build(args.output_dir, lods=args.lods)

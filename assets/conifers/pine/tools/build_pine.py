@@ -13,6 +13,8 @@ import numpy as np
 
 ASSET = Path(__file__).resolve().parents[1]
 SIZE = 512
+sys.path.insert(0, str(ASSET.parents[1] / "tools"))
+from plant_lods import export_lods
 
 
 def write_png(path, pixels):
@@ -473,6 +475,7 @@ def main(asset=ASSET, mesh_builder=pine_mesh, label="Pine", shots=PINE_SHOTS,
     variation.add_argument("--random", action="store_true", help="Choose a new variant seed.")
     parser.add_argument("--output-dir", type=Path, help="Directory for the model and maps.")
     parser.add_argument("--no-renders", action="store_true", help="Skip studio previews.")
+    parser.add_argument("--lods", action="store_true", help="Export two simplified distance meshes.")
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
     seed = SystemRandom().getrandbits(64) if args.random else args.seed
     if seed is not None:
@@ -506,9 +509,12 @@ def main(asset=ASSET, mesh_builder=pine_mesh, label="Pine", shots=PINE_SHOTS,
                 view.shading.type = "MATERIAL"
     bpy.context.preferences.filepaths.save_version = 0
     bpy.ops.wm.save_as_mainfile(filepath=str(asset_dir / f"{asset.name}.blend"), relative_remap=False)
-    bpy.ops.export_scene.gltf(filepath=str(asset_dir / f"{asset.name}.glb"), use_selection=True,
+    base_file = asset_dir / f"{asset.name}.glb"
+    bpy.ops.export_scene.gltf(filepath=str(base_file), use_selection=True,
                               export_format="GLB", export_tangents=True,
                               export_extras=seed is not None)
+    if args.lods:
+        export_lods(obj, base_file)
     print(f"{label} triangles: {len(obj.data.polygons)}", flush=True)
     print(f"{label} dimensions: {width:.2f} × {depth:.2f} × {height:.2f} m", flush=True)
     if not args.no_renders:
