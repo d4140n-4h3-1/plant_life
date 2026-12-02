@@ -195,6 +195,56 @@ def beam(name, start, end, width, depth, mat):
     return box(name, (start+end)/2, (axis.length, width, depth), mat, .013, angles)
 
 
+def swing_door(location, wood, iron):
+    collection = bpy.context.collection
+    controls = bpy.data.objects.new("Door Controls", None)
+    collection.objects.link(controls)
+    controls.location = location
+    controls.empty_display_type = "CIRCLE"
+    controls.empty_display_size = .18
+    for key, value, maximum, description in (
+        ("Open Degrees", 58.0, 105.0, "Door opening in degrees. Zero latches it shut."),
+        ("Wind Degrees", 18.0, 30.0, "Maximum gust swing in degrees. Zero disables wind."),
+    ):
+        controls[key] = value
+        controls.id_properties_ui(key).update(
+            min=0.0, max=maximum, soft_min=0.0, soft_max=maximum,
+            description=description,
+        )
+
+    hinge = bpy.data.objects.new("Door Hinge", None)
+    collection.objects.link(hinge)
+    hinge.parent = controls
+    hinge.empty_display_size = .09
+    hinge.rotation_mode = "XYZ"
+    driver = hinge.driver_add("rotation_euler", 2).driver
+    for name, key in (("opening", "Open Degrees"), ("wind", "Wind Degrees")):
+        var = driver.variables.new()
+        var.name = name
+        var.type = "SINGLE_PROP"
+        var.targets[0].id = controls
+        var.targets[0].data_path = f'["{key}"]'
+    # Three whole wave cycles fit the 240-frame test timeline.
+    # Wind fades near the latch so a manually closed door stays shut.
+    driver.expression = (
+        "radians(max(0, min(105, opening + wind * min(1, max(0, opening/15)) * "
+        "(0.55*sin((frame-1)*0.05235987756) + "
+        "0.30*sin((frame-1)*0.07853981634 + 0.9) + "
+        "0.15*sin((frame-1)*0.18325957146 - 0.6)))))"
+    )
+
+    def part(name, pos, size, material, bevel):
+        panel = box(name, pos, size, material, bevel)
+        panel.parent = hinge
+
+    for index in range(6):
+        part("Door board",(.080+.161*index,0,.968),(.161,.065,1.93),wood,.002)
+    for z in (.25,1.65):
+        part("Door strap",(.49,.041,z),(.91,.025,.092),iron,.007)
+    for y in (-.064,.064):
+        part("Door handle",(.89,y,1.02),(.11,.076,.063),iron,.009)
+
+
 def generate(seed):
     rng = random.Random(seed)
     profile_rng = random.Random(seed + 187)
@@ -297,16 +347,7 @@ def generate(seed):
         box("Door jamb",(x,-half_y,1.46),(.12,.34,2.10),trim)
     box("Door lintel",(door_center,-half_y,2.49),(1.31,.37,.15),trim)
     box("Door threshold",(door_center,-half_y,.425),(1.18,.46,.08),trim)
-    hinge = Vector((door_left+.07,-half_y+.16,.47))
-    angle = math.radians(108)
-    direction = Vector((math.cos(angle),math.sin(angle),0))
-    for i in range(6):
-        box("Open door board",hinge+direction*(.08+.161*i)+Vector((0,0,.968)),
-            (.157,.065,1.93),plank,.009,(0,0,angle))
-    for z in (.25,1.65):
-        box("Door strap",hinge+direction*.49+Vector((-.045,0,z)),
-            (.91,.035,.105),iron,.007,(0,0,angle))
-    box("Door latch",hinge+direction*.89+Vector((-.069,0,1.02)),(.09,.10,.07),iron)
+    swing_door((door_left+.07,-half_y+.12,.47),plank,iron)
     for i in range(2):
         box("Stone entrance step",(door_center,-2.92+i*.22,.071+i*.082),
             (1.54-i*.10,.57,.142+i*.158),stone[2],.045)
@@ -531,9 +572,18 @@ def main():
     exterior = shot("Exterior",(-8.8,-12.75,5.25),(0,0,2.42),47)
     interior = shot("Interior",(2.42,-1.88,1.72),(.05,1.53,1.82),20)
     scene = bpy.context.scene
+    shot("Door Light Test",(.90,1.27,1.45),(-1.13,-2.16,1.24),23)
     scene.camera = exterior
+    scene.frame_end = 240
+    scene.render.fps = 24
+    scene.timeline_markers.new("Wind swing demo", frame=1)
+    scene.frame_set(1)
+    controls = bpy.data.objects["Door Controls"]
+    bpy.context.view_layer.active_layer_collection = bpy.context.view_layer.layer_collection.children[cabin.name]
+    bpy.context.view_layer.objects.active = controls
+    controls.select_set(True)
     bpy.context.preferences.filepaths.save_version = 0
-    bpy.ops.wm.save_as_mainfile(filepath=str(args.output_dir/"woodland-cabin.blend"))
+    bpy.ops.wm.save_as_mainfile(filepath=str(args.output_dir/"woodland-cabin.blend"), compress=True)
     if args.render:
         for filename,camera in (("exterior.png",exterior),("interior.png",interior)):
             if args.view not in ("both", camera.name.lower()):
