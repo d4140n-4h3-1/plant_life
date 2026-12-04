@@ -277,6 +277,8 @@ A loam trail winding through rock outcrops and a mixed canopy, with ferns and wi
 
 ## Props
 
+[Wild bee nest](assets/props/wild-bee-nest/README.md) has four exposed wax combs hanging beneath an oak branch.
+
 [**Fallen sticks**](assets/props/fallen-sticks/README.md) adds bare and dry-leaved branches for the woodland floor.
 
 [Hanging lantern](assets/props/hanging-lantern/README.md) includes an animated chain pivot, a warm point light, and a Blender lighting test scene.
