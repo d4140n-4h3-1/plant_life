@@ -191,6 +191,14 @@ An upright stream-bank tree with rounded, dark-green leaves and dark fissured ba
 
 A spreading stream-bank tree with narrow, pale-green leaves on drooping outer twigs. See the [white willow asset and generator](assets/deciduous/white-willow/README.md).
 
+### European beech
+
+A broad woodland canopy with smooth grey bark and oval leaves. See the [European beech model and builder](assets/deciduous/european-beech/README.md).
+
+### European aspen
+
+An upright crown with pale bark and rounded, long-stalked leaves. See the [European aspen model and builder](assets/deciduous/european-aspen/README.md).
+
 ## Shrubs
 
 ### Bilberry

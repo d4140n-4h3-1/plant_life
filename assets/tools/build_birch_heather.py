@@ -28,7 +28,9 @@ def atlas(kind):
     hawthorn=kind=="hawthorn"
     alder=kind=="alder"
     willow=kind=="willow"
-    birch=kind in ("leaves","rowan","rose","oak","hawthorn","alder","willow")
+    beech = kind == "beech"
+    aspen = kind == "aspen"
+    birch=kind in ("leaves","rowan","rose","oak","hawthorn","alder","willow","beech","aspen")
     broom=kind in ("broom-leaves","broom-flowers")
     rgba[..., :3]=(.19,.32,.11) if kind!="blossoms" else (.43,.23,.33)
     if kind=="broom-flowers":
@@ -57,6 +59,11 @@ def atlas(kind):
                 rim=width*np.sin(np.pi*q)**.52*(.82+.35*q)
                 rim-=width*.17*np.exp(-((q-.90)/.10)**2)
                 rim+=.9*np.cos(14*tau*q)*np.sin(np.pi*q)
+            elif beech:
+                rim *= 1 + .045*np.cos(9*tau*q)
+            elif aspen:
+                rim = width*np.sin(np.pi*q)**.48*(1.12-.32*q)
+                rim += .8*np.cos(12*tau*q)*np.sin(np.pi*q)
             elif willow:
                 rim=width*np.sin(np.pi*q)**1.15*(1.15-.35*q)
             elif oak or hawthorn:
@@ -107,6 +114,16 @@ def atlas(kind):
                     color=np.array((.34,.46,.26))*rng.uniform(.84,1.18)
                 elif alder:
                     color=np.array((.19,.33,.10))*rng.uniform(.84,1.18)
+                elif beech:
+                    color = np.array((.24, .40, .12))*rng.uniform(.80, 1.22)
+                    mark(p, p+heading*blade, blade*.39, color, leaf=True)
+                    continue
+                elif aspen:
+                    color = np.array((.31, .44, .18))*rng.uniform(.82, 1.21)
+                    petiole = p + heading*blade*.22
+                    mark(p, petiole, 1.2, stem)
+                    mark(petiole, p+heading*blade, blade*.52, color, leaf=True)
+                    continue
                 ratio=.12 if willow else .50 if alder else .36 if rose else .28 if rowan else .43
                 mark(p,p+heading*blade,blade*ratio,color,leaf=True)
             elif broom:
