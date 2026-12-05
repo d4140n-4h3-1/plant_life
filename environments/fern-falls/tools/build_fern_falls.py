@@ -592,26 +592,30 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     lip_bed = [sample_rim(rim, approach(i/columns, 0)[0]) for i in range(columns+1)]
     lip_depths = [max(0, lip_level-point.z) for point in lip_bed]
 
-    def falling_thickness(depth, t):
-        stretched = depth/sqrt(1+16*t*t)
-        # The bed pinches out at the banks. Once airborne, surface tension
-        # gathers the exposed edges into thicker strands on both flanks.
-        edge_growth = clamp(t/.13)
-        edge_growth *= edge_growth*(3-2*edge_growth)
-        edge_thickness = .018 + edge_growth*(.125+.055*sin(pi*t))
-        return max(stretched, edge_thickness)
+    def falling_thickness(column, t):
+        # At the lip, the underside must match the measured rock cross-section.
+        # In the free fall, widen the underside into the flanks so each side
+        # spans the falling body instead of tapering immediately to a thin edge.
+        toward_center = clamp(t/.14)
+        toward_center = toward_center*toward_center*(3-2*toward_center)
+        middle = columns/2
+        across = (column-middle)/middle
+        sample = column - across**7 * middle*.46*toward_center
+        first = min(columns-1, int(sample))
+        weight = sample-first
+        depth = lip_depths[first]*(1-weight) + lip_depths[first+1]*weight
+        return max(.018, depth/sqrt(1+16*t*t))
 
     def drop_back(column, point, inward, t):
         rock = lip_bed[column]
         if t <= 0:
             return Vector((point.x, rock.y, min(point.z-.018, rock.z)))
-        thickness = falling_thickness(lip_depths[column], t)
+        thickness = falling_thickness(column, t)
         back = point+inward*thickness
         back.y = min(back.y, rock.y)
-        # Tuck the underside inboard near the two falling edges so the
-        # flank forms a visible, rounded shoulder in side views.
+        # Round the underside shoulders while keeping the visible front lip fixed.
         across = 2*column/columns-1
-        back.x -= across**9*.40*max(0, thickness-.018)*clamp(t/.13)
+        back.x -= across**9*.12*clamp((thickness-.018)/.60)
         return back
 
     def approach_back(point, distance):
@@ -686,7 +690,7 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         if row < drop_rows:
             depth = lip_depths[column]
             depth_field.data[index].value = depth
-            sheet_depth = falling_thickness(depth, 1-row/drop_rows)
+            sheet_depth = falling_thickness(column, 1-row/drop_rows)
             upper_colors.data[index].color = (*upper_water_tint(depth), water_opacity(sheet_depth))
             # Open-air speed combines the horizontal launch and vertical acceleration.
             u = column/columns
@@ -781,7 +785,7 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         curtain_crest.data[index].value = crest*crest*(3-2*crest)
         clearwater = upper_water_tint(depth)
         # The optical path thins with the same profile as the falling geometry.
-        optical_depth = falling_thickness(depth, t) if t else depth
+        optical_depth = falling_thickness(column, t) if t else depth
         coverage = water_opacity(optical_depth)
         coverage += (1-coverage)*opacity*air*.72
         sample.color = (*(a+(b-a)*opacity for a,b in zip(clearwater, whitewater)), coverage)

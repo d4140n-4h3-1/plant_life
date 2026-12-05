@@ -130,8 +130,8 @@ animated ripples, transmission, and roughness in Blender.
 The styled curtain's underside follows the riverbed through the level
 approach and meets the sampled rock rim at the lip. The full channel depth
 feeds the drop, and the falling body thins as it accelerates. Both flanks
-retain a rounded water strand after leaving the banks. The side faces share
-the front and back edges from crest to impact. At the upstream
+widen into deeper side faces immediately below the rock rim. Each face spans
+the front and back of the falling water from crest to impact. At the upstream
 join the visible surface uses matching position, depth, and tint.
 
 In the Blender preview, the styled fall alternates between partly
