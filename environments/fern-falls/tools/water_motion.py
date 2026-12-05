@@ -6,7 +6,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 
-def add_water_body(surface, columns, back_at):
+def add_water_body(surface, columns, back_at, *, open_upstream=False):
     """Close a continuous water ribbon on its back and sides."""
     mesh = surface.data
     stride = columns+1
@@ -30,7 +30,8 @@ def add_water_body(surface, columns, back_at):
             else:
                 boundary[a, b] = None
     back_faces = [tuple(i+count for i in reversed(ring)) for ring in faces]
-    walls = [(b, a, a+count, b+count) for a, b in boundary]
+    walls = [(b, a, a+count, b+count) for a, b in boundary
+             if not (open_upstream and min(a, b) >= count-stride)]
     mesh.clear_geometry()
     mesh.from_pydata(front+back, [], faces+back_faces+walls)
     for polygon in mesh.polygons:

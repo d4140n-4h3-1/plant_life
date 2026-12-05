@@ -442,16 +442,44 @@ def weld_cliff_to_plateau(plateau, attachments):
     plateau.data.color_attributes.active_color = plateau.data.color_attributes["Damp bank tint"]
 
 
+def water_opacity(depth):
+    """Bake a vertical-path approximation for renderers without scene depth."""
+    return 1-.97*exp(-2.8*max(0, depth))
+
+
+def configure_water_preview(material):
+    """Use the exported opacity as the loss of transmission in Blender."""
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    shader = nodes.get("Principled BSDF")
+    alpha = shader.inputs["Alpha"]
+    opacity = alpha.links[0].from_socket
+    links.remove(alpha.links[0])
+    transmission = shader.inputs["Transmission Weight"]
+    clear = nodes.new("ShaderNodeMath")
+    clear.operation = "SUBTRACT"
+    clear.inputs[0].default_value = 1
+    links.new(opacity, clear.inputs[1])
+    if transmission.is_linked:
+        clear_runs = nodes.new("ShaderNodeMath")
+        clear_runs.operation = "MULTIPLY"
+        links.new(transmission.links[0].from_socket, clear_runs.inputs[0])
+        links.new(clear.outputs[0], clear_runs.inputs[1])
+        links.new(clear_runs.outputs[0], transmission)
+    else:
+        links.new(clear.outputs[0], transmission)
+
+
 def build_water(seed, bed, plateau_mesh, river_drop=False):
     water = material("Deep teal water", (.018, .075, .076), .18, 3.8,
                      (.05, .165, .16), (.70, 2.5, 1))
     shader = water.node_tree.nodes.get("Principled BSDF")
-    shader.inputs["Transmission Weight"].default_value = .62
+    water.use_backface_culling = True
     shader.inputs["IOR"].default_value = 1.333
 
     tint_node = water.node_tree.nodes.new("ShaderNodeVertexColor")
     tint_node.layer_name = "Water depth tint"
     water.node_tree.links.new(tint_node.outputs["Color"], shader.inputs["Base Color"])
+    water.node_tree.links.new(tint_node.outputs["Alpha"], shader.inputs["Alpha"])
 
     def central_channel(x, y):
         return .30 < (bank(x)-y)/river_width(x) < .70
@@ -470,7 +498,7 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         impact = exp(-((x-FALL_X-2)/5)**2-((across-.25)/.16)**2)
         flow.value = (.92+.70*impact)*sin(pi*across)**.65*clamp(depth/.42)
         sample.color = (.018+.10*shallow+variation, .075+.07*shallow+variation,
-                        .076+.024*shallow+variation, 1)
+                        .076+.024*shallow+variation, water_opacity(depth))
     river.data.color_attributes.active_color = tint
     river["direction_blender"] = [1.0, 0.0, 0.0]
     river["flow_speed_units"] = "m/s"
@@ -560,6 +588,26 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     _, _, _, lip_level = upper_reach(0)
     fall_time = sqrt(2*(lip_level-.026)/GRAVITY)
 
+    rim = plateau_rim(plateau_mesh)
+    lip_bed = [sample_rim(rim, approach(i/columns, 0)[0]) for i in range(columns+1)]
+    lip_depths = [max(0, lip_level-point.z) for point in lip_bed]
+
+    def drop_back(column, point, inward, t):
+        rock = lip_bed[column]
+        if t <= 0:
+            return Vector((point.x, rock.y, min(point.z-.018, rock.z)))
+        # Carry the bed profile over the edge, then thin the accelerating sheet.
+        thickness = max(.018, lip_depths[column])/sqrt(1+16*t*t)
+        back = point+inward*thickness
+        back.y = min(back.y, rock.y)
+        return back
+
+    def approach_back(point, distance):
+        bed_z = sample_upper_bed(point.x, distance, point.z)
+        burial = UPPER_BED_OVERLAP_M*clamp(distance/.70)
+        underside = min(point.z-.018, bed_z-burial) if bed_z is not None else point.z-.018
+        return Vector((point.x, point.y, underside))
+
     def curtain_bow(u):
         return CURTAIN_BOW_M*upper_depth_fraction(2*u-1)
 
@@ -598,30 +646,14 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     rng = Random(seed ^ 427)
     front_count = len(upstream.data.vertices)
     if river_drop:
-        rim = plateau_rim(plateau_mesh)
-        lip_bed = [sample_rim(rim, approach(i/columns, 0)[0]) for i in range(columns+1)]
-
         def back_at(row, column, point, inward):
-            if row < drop_rows:
-                t = 1-row/drop_rows
-                rock = lip_bed[column]
-                lip_thickness = max(.018, lip_level-rock.z)
-                # Gravity stretches the body as it leaves the bed.
-                thickness = lip_thickness/sqrt(1+16*t*t)
-                back = point+inward*thickness
-                back.y = min(back.y, rock.y)
-                return back
-            if row == drop_rows:
-                rock = lip_bed[column]
-                return Vector((point.x, rock.y, min(point.z-.018, rock.z)))
+            if row <= drop_rows:
+                return drop_back(column, point, inward, 1-row/drop_rows)
             distance = UPPER_REACH_LENGTH*(row-drop_rows)/upper_rows
-            bed_z = sample_upper_bed(point.x, distance, point.z)
-            burial = UPPER_BED_OVERLAP_M*clamp(distance/.70)
-            underside = min(point.z-.018, bed_z-burial) if bed_z is not None else point.z-.018
-            return Vector((point.x, point.y, underside))
+            return approach_back(point, distance)
 
         front_count = add_water_body(upstream, columns, back_at)
-        upstream["drop_center_thickness_at_lip_m"] = lip_level-lip_bed[columns//2].z
+        upstream["drop_center_thickness_at_lip_m"] = lip_depths[columns//2]
 
     launch_speed = (bank(FALL_X)-landing_y+curtain_bow(.5))/fall_time
     # Depth and speed both use the parabolic profile, whose squared mean is 8/15.
@@ -636,14 +668,14 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
                                                       domain="POINT")
     current = upstream.data.attributes["_FLOW_SPEED"]
     depth_field = upstream.data.attributes["_WATER_DEPTH"]
-    lip_depths = [max(0, lip_level-point.z) for point in lip_bed] if river_drop else []
     for index, sample in enumerate(current.data):
         original = index % front_count
         row, column = divmod(original, columns+1)
         if row < drop_rows:
             depth = lip_depths[column]
             depth_field.data[index].value = depth
-            upper_colors.data[index].color = (*upper_water_tint(depth), 1)
+            sheet_depth = depth/sqrt(1+16*(1-row/drop_rows)**2)
+            upper_colors.data[index].color = (*upper_water_tint(depth), water_opacity(sheet_depth))
             # Open-air speed combines the horizontal launch and vertical acceleration.
             u = column/columns
             horizontal = (approach(u, 0)[1]-landing_y+curtain_bow(u))/fall_time
@@ -655,7 +687,7 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         across = abs(2*column/columns-1)
         local_depth = depth_at(upstream.data.vertices[original].co.x, distance, level)
         depth_field.data[index].value = local_depth
-        upper_colors.data[index].color = (*upper_water_tint(local_depth), 1)
+        upper_colors.data[index].color = (*upper_water_tint(local_depth), water_opacity(local_depth))
         sample.value = discharge/(discharge_factor*(right-left)*depth)*upper_depth_fraction(across)*clamp(local_depth/.42)
     upstream.data.color_attributes.active_color = upper_colors
     upstream["flow_speed_units"] = "m/s"
@@ -670,7 +702,7 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     if river_drop:
         upstream["gravity_m_s2"] = GRAVITY
         upstream["fall_mode"] = "continuous river surface"
-        return river, None, spray_sources
+        return river, feeder_water, spray_sources
 
     def curtain(u, v):
         row = v*rows
@@ -692,7 +724,15 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         z = lip_z - .5*GRAVITY*elapsed**2
         return x, y, z
 
+    def curtain_back(row, column, point, inward):
+        if row <= falling_rows:
+            return drop_back(column, point, inward, 1-row/falling_rows)
+        distance = join_distance*(row-falling_rows)/approach_rows
+        return approach_back(point, distance)
+
     waterfall = surface("Waterfall curtain", columns, rows, curtain, (feeder_water,))
+    curtain_front_count = add_water_body(waterfall, columns, curtain_back, open_upstream=True)
+    waterfall["drop_center_thickness_at_lip_m"] = lip_depths[columns//2]
     waterfall["lip_width_m"] = FALL_WIDTH
     waterfall["curtain_bow_m"] = CURTAIN_BOW_M
     waterfall["upstream_approach_m"] = join_distance
@@ -707,20 +747,19 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     curtain_depth = waterfall.data.attributes["_WATER_DEPTH"]
     curtain_aeration = waterfall.data.attributes["_WATER_AERATION"]
     curtain_crest = waterfall.data.attributes["_WATER_CREST"]
-    thickness_weights = []
     for index, sample in enumerate(tint.data):
-        u = (index % (columns+1))/columns
-        row = index // (columns+1)
+        original = index % curtain_front_count
+        row, column = divmod(original, columns+1)
+        u = column/columns
         t = max(0.0, 1-row/falling_rows)
         approach_blend = clamp((row-falling_rows)/approach_rows)
         surge = .16*sin(22*u+7*t) + .12*cos(54*u-3*t+sin(11*t))
         surge += .07*sin(107*u+16*t)
         air = clamp(.23 + .59*t + surge*(.35+.65*t) + .16*t**5)
         whitewater = (.16+.82*air, .29+.69*air, .32+.66*air)
-        point = waterfall.data.vertices[index].co
+        point = waterfall.data.vertices[original].co
         distance = approach_blend*join_distance
-        lip = approach(u, 0)
-        depth = depth_at(point.x, distance, point.z) if approach_blend else depth_at(lip[0], .006, lip[2])
+        depth = depth_at(point.x, distance, point.z) if approach_blend else lip_depths[column]
         curtain_depth.data[index].value = depth
         # Start aerating just past the crest so the level join remains clear water.
         fraction = clamp(t/.47)
@@ -729,35 +768,12 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         crest = clamp((1-approach_blend)*1.7)*(1-clamp(t/.40))
         curtain_crest.data[index].value = crest*crest*(3-2*crest)
         clearwater = upper_water_tint(depth)
-        sample.color = (*(a+(b-a)*opacity for a,b in zip(clearwater, whitewater)), 1)
-        # The back surface gradually rises into the river at the level join.
-        # This keeps the start of the thick fall from imprinting a refractive stripe.
-        body_weight = .25+.75*clamp(.15+.85*t+.18*sin(16*u+7*t)*t)
-        entry = clamp((1-approach_blend)/.76)
-        feather = entry*entry*(3-2*entry)
-        thickness_weights.append(.018+(body_weight-.018)*feather)
+        # The optical path thins with the same profile as the falling geometry.
+        optical_depth = depth/sqrt(1+16*t*t)
+        coverage = water_opacity(optical_depth)
+        coverage += (1-coverage)*opacity*air*.72
+        sample.color = (*(a+(b-a)*opacity for a,b in zip(clearwater, whitewater)), coverage)
     waterfall.data.color_attributes.active_color = tint
-    thickness = waterfall.vertex_groups.new(name="Water thickness")
-    for index, weight in enumerate(thickness_weights):
-        thickness.add([index], weight, "REPLACE")
-    solid = waterfall.modifiers.new("Water sheet thickness", "SOLIDIFY")
-    solid.vertex_group = thickness.name
-    solid.thickness = .32
-    solid.thickness_vertex_group = 0
-    solid.offset = -1
-    front_count = len(waterfall.data.vertices)
-    with bpy.context.temp_override(object=waterfall):
-        bpy.ops.object.modifier_apply(modifier=solid.name)
-    # The join continues into the upper river. An end cap there refracts like a seam.
-    mesh = bmesh.new()
-    mesh.from_mesh(waterfall.data)
-    join_start = front_count-columns-1
-    end_caps = [face for face in mesh.faces
-                if all(v.index % front_count >= join_start for v in face.verts)]
-    bmesh.ops.delete(mesh, geom=end_caps, context="FACES_ONLY")
-    mesh.to_mesh(waterfall.data)
-    mesh.free()
-    waterfall.data.update()
 
     foam = material("Scattered whitewater", (.72, .83, .80), .38)
     foam_nodes, foam_links = foam.node_tree.nodes, foam.node_tree.links
@@ -1046,7 +1062,7 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
     gravel = material("Shore and river gravel", (.11, .104, .079), .84, 6.9,
                       (.31, .28, .222))
     riverbed, bed, plateau_mesh, cliffs = build_terrain(soil, path, rock, dark, gravel, seed)
-    river, fall, spray_sources = build_water(seed, bed, plateau_mesh, river_drop)
+    river, feeder_water, spray_sources = build_water(seed, bed, plateau_mesh, river_drop)
     pooled_water = material("Still pooled water", (.23, .35, .30), .12)
     pool_shader = pooled_water.node_tree.nodes.get("Principled BSDF")
     pool_shader.inputs["Transmission Weight"].default_value = .84
@@ -1070,9 +1086,11 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
                                   export_animations=False, export_vertex_color="ACTIVE",
                                   export_attributes=True)
     add_underwater_volume(river, bed_surface)
-    if fall is not None:
-        animate_waterfall(fall)
+    if not river_drop:
+        animate_waterfall(feeder_water)
         mist()
+    configure_water_preview(river.data.materials[0])
+    configure_water_preview(feeder_water)
     solid_water_colliders = [plateau_mesh, bed, bpy.data.objects["Walkable ledge to cave"]]
     solid_water_colliders.extend(obj for obj in scene.objects
                                  if obj.name.startswith(("Fallen cliff slab", "Waterworn cobble", "Impact boulder"))

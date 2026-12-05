@@ -116,23 +116,27 @@ at the lip, where the underside still fits the shared rock rim.
 
 The bank vertex tint fades into dry grass and trail. The river uses measured
 depth for its shallow tint and fades its fine surface ripples near the shore
-in Blender. The bank and water tints both export with the GLB.
+in Blender. The bank and water tints both export with the GLB. The upper and lower river
+also bake depth-dependent opacity into water vertex colors. Shallow edges
+reveal gravel and the deeper channel obscures it. The curtain uses the same
+opacity at the level join, then uses the falling sheet's local thickness
+and aeration over the drop.
 
 The styled waterfall shares the upper river material and depth tint across
 its level join. It has no refracting end cap at that join. Its exported
 `_WATER_AERATION` field marks the transition into whitewater and drives
 animated ripples, transmission, and roughness in Blender.
 
-The styled curtain's underside tapers into the upper river across the level
-approach. At the join the visible surface still uses matching position, depth,
-and tint. The thicker body develops before the drop and remains below it.
+The styled curtain's underside follows the riverbed through the level
+approach and meets the sampled rock rim at the lip. The full channel depth
+feeds the drop, and the falling body thins as it accelerates. At the upstream
+join the visible surface uses matching position, depth, and tint.
 
 In the Blender preview, the styled fall alternates between partly
 transmissive runs and brighter, rougher bands of foam. Use the cameras
 `Through the falls from the river` and `From behind the falls` to see how the
-curtain refracts the scene at a water IOR of 1.333. The GLB carries the base
-transmission and IOR along with the impact foam geometry. The moving foam
-and its changing transmission are authored in Blender.
+curtain refracts the scene at a water IOR of 1.333. The GLB uses blended vertex opacity and includes the impact foam geometry.
+The moving foam and its changing refraction are authored in Blender.
 
 The `Daylight across the shallows` camera shows the near bank at player height.
 Gravel darkens at the waterline, grasses grow in broken shoreline patches,
