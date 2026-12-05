@@ -255,6 +255,11 @@ A meadow grass with dense cylindrical seed heads. See the [meadow foxtail asset 
 
 [Hard fern](assets/ferns/hard-fern/README.md) forms a narrow-frond rosette for shade. [Bracken](assets/ferns/bracken/README.md) has larger, divided fronds for woodland edges and clearings.
 
+## Herbs
+
+- [Wild garlic](assets/herbs/wild-garlic/README.md) forms broad-leaved clumps with white flower clusters on the woodland floor.
+- [Water mint](assets/herbs/water-mint/README.md) has upright stems and rounded lavender flower heads for damp banks and pond margins.
+
 ## Wildflowers
 
 [Foxglove](assets/wildflowers/foxglove/README.md) adds tall pink bell spikes. [Wood sorrel](assets/wildflowers/wood-sorrel/README.md) adds low heart-shaped foliage and white flowers. [Oxeye daisy](assets/wildflowers/oxeye-daisy/README.md) adds white petals around raised yellow centers.
