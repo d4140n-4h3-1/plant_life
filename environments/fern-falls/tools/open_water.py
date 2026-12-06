@@ -37,7 +37,12 @@ def add_open_water_ripples(river, seed):
     material = river.data.materials[0]
     nodes, links = material.node_tree.nodes, material.node_tree.links
     shader = nodes.get("Principled BSDF")
-    shader.inputs["Roughness"].default_value = .17
+    shader.inputs["Roughness"].default_value = .105
+    shader.inputs["Specular IOR Level"].default_value = .62
+    # Keep the grazing sheen tied to the wind ripples on both reflection lobes.
+    shader.inputs["Coat Weight"].default_value = .40
+    shader.inputs["Coat Roughness"].default_value = .08
+    shader.inputs["Coat IOR"].default_value = 1.333
     uv = river.data.uv_layers.new(name="Wind ripple UV")
     uv.active_render = True
     for loop in river.data.loops:
@@ -60,6 +65,7 @@ def add_open_water_ripples(river, seed):
     normal.inputs["Strength"].default_value = 1.25
     links.new(texture.outputs["Color"], normal.inputs["Color"])
     links.new(normal.outputs["Normal"], shader.inputs["Normal"])
+    links.new(normal.outputs["Normal"], shader.inputs["Coat Normal"])
 
 
 def animate_open_water(river):

@@ -67,6 +67,8 @@ adds a riverbank still.
 The lower Fern River uses a muted blue-green depth tint and a tileable,
 procedurally generated wind-ripple normal map. Long crests and a weaker set
 of crossing waves break up the reflected light without moving the shoreline.
+A low-roughness clearcoat picks up the same ripple normals for a sharper sheen
+at grazing angles. The GLB exports the coat through `KHR_materials_clearcoat`.
 The GLB embeds a static normal-map snapshot. The Blender scene animates the
 map along the river separately from the waterfall.
 
