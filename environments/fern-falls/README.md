@@ -62,6 +62,14 @@ builder resets the active Blender file, so run it in a dedicated process or
 file. It always saves a Blend file. `glb=True` adds a GLB and `render=True`
 adds a riverbank still.
 
+## Broad river surface
+
+The lower Fern River uses a muted blue-green depth tint and a tileable,
+procedurally generated wind-ripple normal map. Long crests and a weaker set
+of crossing waves break up the reflected light without moving the shoreline.
+The GLB embeds a static normal-map snapshot. The Blender scene animates the
+map along the river separately from the waterfall.
+
 ## Pooled water
 
 The upper river spreads into a nearly level pool immediately above the narrow

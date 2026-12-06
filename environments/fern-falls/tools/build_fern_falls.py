@@ -17,6 +17,7 @@ sys.path.insert(0, str(ENVIRONMENT.parent / "granite-woodland" / "tools"))
 from build_granite_woodland import load_mesh
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cliff_textures import FAULTS, STRATA_BEDS, add_cliff_texture, bed_height, project_cliff_uv
+from open_water import add_open_water_ripples, animate_open_water
 from river_plants import populate_river_plants
 from river_shore import add_river_surface, section_shores
 from cliff_vines import add_cliff_vines
@@ -498,8 +499,8 @@ def build_water(seed, bed, plateau_mesh, cliffs, river_drop=False):
         variation = .004*sin(1.3*y+.41*x)
         impact = exp(-((x-FALL_X-2)/5)**2-((across-.25)/.16)**2)
         flow.value = (.92+.70*impact)*sin(pi*across)**.65*clamp(depth/.42)
-        sample.color = (.018+.10*shallow+variation, .075+.07*shallow+variation,
-                        .076+.024*shallow+variation, water_opacity(depth))
+        sample.color = (.025+.090*shallow+variation, .061+.068*shallow+variation,
+                        .078+.037*shallow+variation, water_opacity(depth))
     river.data.color_attributes.active_color = tint
     river["direction_blender"] = [1.0, 0.0, 0.0]
     river["flow_speed_units"] = "m/s"
@@ -679,6 +680,7 @@ def build_water(seed, bed, plateau_mesh, cliffs, river_drop=False):
         return approach(u, distance)
 
     feeder_water = water.copy()
+    add_open_water_ripples(river, seed)
     feeder_shader = feeder_water.node_tree.nodes.get("Principled BSDF")
     upstream_tint = feeder_shader.inputs["Base Color"].links[0].from_node
     upstream_tint.layer_name = "Upper water depth tint"
@@ -1148,6 +1150,7 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
         animate_waterfall(feeder_water)
         mist()
     configure_water_preview(river.data.materials[0])
+    animate_open_water(river)
     configure_water_preview(feeder_water)
     solid_water_colliders = [plateau_mesh, bed, bpy.data.objects["Walkable ledge to cave"]]
     solid_water_colliders.extend(obj for obj in scene.objects
