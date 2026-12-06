@@ -22,7 +22,7 @@ from river_shore import add_river_surface, section_shores
 from cliff_vines import add_cliff_vines
 from underwater import add_underwater_volume
 from terrain_pools import add_terrain_pools
-from water_motion import add_water_body, bake_collision_spray
+from water_motion import add_water_body, bake_collision_spray, collider_tree
 
 RIVER_WIDTH = 15.0
 RIVER_SURFACE_Z = .012
@@ -30,6 +30,7 @@ GRAVITY = 9.81
 RIVER_DEPTH = 4.2
 FALL_WIDTH = 3.8
 UPPER_BANK_OVERLAP_M = .30
+LIP_BANK_OVERLAP_M = .55
 UPPER_BED_OVERLAP_M = .05
 CURTAIN_BOW_M = .58
 UPPER_REACH_LENGTH = 28.0
@@ -469,7 +470,7 @@ def configure_water_preview(material):
         links.new(clear.outputs[0], transmission)
 
 
-def build_water(seed, bed, plateau_mesh, river_drop=False):
+def build_water(seed, bed, plateau_mesh, cliffs, river_drop=False):
     water = material("Deep teal water", (.018, .075, .076), .18, 3.8,
                      (.05, .165, .16), (.70, 2.5, 1))
     shader = water.node_tree.nodes.get("Principled BSDF")
@@ -550,17 +551,32 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
     for bank_material in plateau_data.materials:
         tint_surface(bank_material, bank_tint.name)
 
+    rim = plateau_rim(plateau_mesh)
+    lip_center, lip_width, _, lip_level = upper_reach(0)
+
+    def lip_bank_edge(direction):
+        shore = lip_center+direction*lip_width*.5
+        # Extend across the wet shoreline and bury the edge in the rock.
+        # Keep a little lateral overlap after the crown crosses the waterline.
+        for step in range(1, 26):
+            offset = LIP_BANK_OVERLAP_M*step/25
+            x = shore+direction*offset
+            if sample_rim(rim, x).z >= lip_level+.08:
+                return shore+direction*max(.36, offset+.10)
+        return shore+direction*LIP_BANK_OVERLAP_M
+
+    lip_edges = (lip_bank_edge(-1), lip_bank_edge(1))
+
     @lru_cache(maxsize=None)
     def upper_mesh_section(distance):
         left, right, _, level = upper_section(distance)
         if distance == 0:
-            return left, right, level
+            return *lip_edges, level
 
         def buried_edge(shore, direction):
             best_x, best_height = shore, level
-            max_overlap = UPPER_BANK_OVERLAP_M*clamp(distance/.70)
             for step in range(1, 25):
-                x = shore+direction*max_overlap*step/24
+                x = shore+direction*UPPER_BANK_OVERLAP_M*step/24
                 height = sample_upper_bed(x, distance, level)
                 if height is not None and height > best_height:
                     best_x, best_height = x, height
@@ -568,7 +584,18 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
                         break
             return best_x
 
-        return buried_edge(left, -1), buried_edge(right, 1), level
+        edges = (buried_edge(left, -1), buried_edge(right, 1))
+        blend = clamp(distance/.70)
+        blend = blend*blend*(3-2*blend)
+        return (*(start+(end-start)*blend for start, end in zip(lip_edges, edges)), level)
+
+    def falling_bank_offset(u, t):
+        # Hold the overlap through the crest, then let it taper away downstream.
+        left, right = lip_edges
+        x = left+(right-left)*u
+        nominal_x = lip_center+lip_width*(u-.5)
+        fade = clamp((.55-t)/.44)
+        return (x-nominal_x)*fade*fade*(3-2*fade)
 
     def approach(u, distance):
         left, right, level = upper_mesh_section(round(distance, 8))
@@ -585,12 +612,19 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         return (.018+.107*shallow, .075+.061*shallow, .076+.018*shallow)
 
     landing_y = bank(FALL_X) - 3.65
-    _, _, _, lip_level = upper_reach(0)
     fall_time = sqrt(2*(lip_level-.026)/GRAVITY)
 
-    rim = plateau_rim(plateau_mesh)
     lip_bed = [sample_rim(rim, approach(i/columns, 0)[0]) for i in range(columns+1)]
     lip_depths = [max(0, lip_level-point.z) for point in lip_bed]
+    cliff_surface = collider_tree(cliffs)
+
+    def curtain_bow(u):
+        return CURTAIN_BOW_M*upper_depth_fraction(2*u-1)
+
+    def launch_speed_at(x, u):
+        return (bank(x)-landing_y+curtain_bow(u))/fall_time
+
+    lip_speeds = [launch_speed_at(point.x, i/columns) for i, point in enumerate(lip_bed)]
 
     def falling_thickness(column, t):
         # At the lip, the underside must match the measured rock cross-section.
@@ -604,7 +638,10 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         first = min(columns-1, int(sample))
         weight = sample-first
         depth = lip_depths[first]*(1-weight) + lip_depths[first+1]*weight
-        return max(.018, depth/sqrt(1+16*t*t))
+        # Approximate flow conservation along each strip as gravity increases speed.
+        launch_speed = lip_speeds[column]
+        speed = sqrt(launch_speed**2+(GRAVITY*fall_time*t)**2)
+        return max(.018, depth*launch_speed/speed)
 
     def drop_back(column, point, inward, t):
         rock = lip_bed[column]
@@ -612,10 +649,16 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
             return Vector((point.x, rock.y, min(point.z-.018, rock.z)))
         thickness = falling_thickness(column, t)
         back = point+inward*thickness
-        back.y = min(back.y, rock.y)
         # Round the underside shoulders while keeping the visible front lip fixed.
         across = 2*column/columns-1
         back.x -= across**9*.12*clamp((thickness-.018)/.60)
+        path = back-point
+        # Stop against the actual cliff along the section, with a small overlap
+        # so neither mesh can leave a visible slit where the surfaces meet.
+        direction = path.normalized()
+        hit, normal, _, distance = cliff_surface.ray_cast(point, direction, path.length)
+        if hit is not None and normal.dot(direction) < 0 and distance+.012 < path.length:
+            return hit+direction*.012
         return back
 
     def approach_back(point, distance):
@@ -624,14 +667,12 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         underside = min(point.z-.018, bed_z-burial) if bed_z is not None else point.z-.018
         return Vector((point.x, point.y, underside))
 
-    def curtain_bow(u):
-        return CURTAIN_BOW_M*upper_depth_fraction(2*u-1)
-
     def feeder(u, v):
         row = v*(upper_rows+drop_rows)
         if row < drop_rows:
-            x, lip_y, z = approach(u, 0)
+            _, lip_y, z = approach(u, 0)
             fraction = 1-row/drop_rows
+            x = lip_center+lip_width*(u-.5)+falling_bank_offset(u, fraction)
             landing = landing_y-curtain_bow(u)
             return x, lip_y+(landing-lip_y)*fraction, z-.5*GRAVITY*(fall_time*fraction)**2
         distance = join_distance+(UPPER_REACH_LENGTH-join_distance)*(row-drop_rows)/upper_rows
@@ -690,7 +731,8 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         if row < drop_rows:
             depth = lip_depths[column]
             depth_field.data[index].value = depth
-            sheet_depth = falling_thickness(column, 1-row/drop_rows)
+            sheet_depth = (upstream.data.vertices[original].co
+                           - upstream.data.vertices[original+front_count].co).length
             upper_colors.data[index].color = (*upper_water_tint(depth), water_opacity(sheet_depth))
             # Open-air speed combines the horizontal launch and vertical acceleration.
             u = column/columns
@@ -729,13 +771,13 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         edge = abs(2*u-1)**5
         cross = (u-.5) * FALL_WIDTH * (1-.045*swell+.035*t)
         cross += edge*t*(.075*sin(33*t+8*u) + .045*sin(75*t-18*u))
-        x = FALL_X + cross
+        x = FALL_X + cross + falling_bank_offset(u, t)
         # A broad sheet accelerates from the lip, with uneven ridges in its face.
         ridge = .049*sin(43*u+7*t+2*sin(6*t+9*u))
         ridge += .025*sin(107*u-15*t+3*sin(19*u+t*4)) + .105*sin(16*u+8*t)
         lip_z = lip_level
         elapsed = fall_time*t
-        lateral_speed = (bank(x)-landing_y+curtain_bow(u))/fall_time
+        lateral_speed = launch_speed_at(x, u)
         y = bank(x) - lateral_speed*elapsed + ridge*t
         z = lip_z - .5*GRAVITY*elapsed**2
         return x, y, z
@@ -785,7 +827,7 @@ def build_water(seed, bed, plateau_mesh, river_drop=False):
         curtain_crest.data[index].value = crest*crest*(3-2*crest)
         clearwater = upper_water_tint(depth)
         # The optical path thins with the same profile as the falling geometry.
-        optical_depth = falling_thickness(column, t) if t else depth
+        optical_depth = (point-waterfall.data.vertices[original+curtain_front_count].co).length if t else depth
         coverage = water_opacity(optical_depth)
         coverage += (1-coverage)*opacity*air*.72
         sample.color = (*(a+(b-a)*opacity for a,b in zip(clearwater, whitewater)), coverage)
@@ -1078,7 +1120,7 @@ def build(output_dir, *, seed=0, glb=False, render=False, river_drop=False):
     gravel = material("Shore and river gravel", (.11, .104, .079), .84, 6.9,
                       (.31, .28, .222))
     riverbed, bed, plateau_mesh, cliffs = build_terrain(soil, path, rock, dark, gravel, seed)
-    river, feeder_water, spray_sources = build_water(seed, bed, plateau_mesh, river_drop)
+    river, feeder_water, spray_sources = build_water(seed, bed, plateau_mesh, cliffs, river_drop)
     pooled_water = material("Still pooled water", (.23, .35, .30), .12)
     pool_shader = pooled_water.node_tree.nodes.get("Principled BSDF")
     pool_shader.inputs["Transmission Weight"].default_value = .84

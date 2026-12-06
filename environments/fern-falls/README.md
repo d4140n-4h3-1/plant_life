@@ -109,8 +109,9 @@ the lip.
 The preview retains collision-baked droplets at impact. The decorated curtain
 remains the default build.
 
-The upper surface extends slightly inside the banks, so the terrain itself
-sets the visible shoreline between sampled rows. In continuous-drop mode the
+The upper surface extends inside both rock banks at the crest. This overlap
+continues into the start of the drop and tapers downstream, so the visible
+water edge stays in contact with the rock at the lip. In continuous-drop mode the
 back of the upper water body reaches into the bed. The overlap tapers to zero
 at the lip, where the underside still fits the shared rock rim.
 
@@ -129,7 +130,8 @@ animated ripples, transmission, and roughness in Blender.
 
 The styled curtain's underside follows the riverbed through the level
 approach and meets the sampled rock rim at the lip. The full channel depth
-feeds the drop, and the falling body thins as it accelerates. Both flanks
+feeds the drop. The builder uses gravity to accelerate and thin each strip,
+and traces against the actual cliff mesh to fit the underside on contact. Both flanks
 widen into deeper side faces immediately below the rock rim. Each face spans
 the front and back of the falling water from crest to impact. At the upstream
 join the visible surface uses matching position, depth, and tint.
